@@ -6,6 +6,8 @@
 
 #include <hyprutils/os/FileDescriptor.hpp>
 
+#include "../../helpers/Defines.hpp"
+
 namespace Hyprwire {
     class IMessage;
 
@@ -20,6 +22,9 @@ namespace Hyprwire {
 
         bool empty() const;
 
+        // for taking the next fds we hold
+        TDeadline fdDeadline() const;
+
       private:
         struct SChunk {
             std::vector<uint8_t>                        data;
@@ -29,5 +34,6 @@ namespace Hyprwire {
 
         std::deque<SChunk> m_chunks;
         size_t             m_bytes = 0, m_fds = 0;
+        TDeadline          m_fdDeadline = HYPRWIRE_NO_DEADLINE;
     };
 };

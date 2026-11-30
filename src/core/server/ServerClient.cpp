@@ -65,6 +65,10 @@ void CServerClient::dispatchFirstPoll() {
 
     m_firstPollDone = true;
 
+    // what's left depends on our reply
+    if (m_handshakeDeadline != HYPRWIRE_NO_DEADLINE)
+        m_handshakeDeadline = std::chrono::steady_clock::now() + HYPRWIRE_PEER_TIMEOUT;
+
     if (!m_server) {
         TRACE(Debug::log(TRACE, "[{}] dispatchFirstPoll: no server?", m_fd.get()));
         return;
@@ -140,6 +144,19 @@ void CServerClient::flush() {
     }
 
     m_wantsWrite = !m_outgoing.empty();
+    updateDeadline();
+}
+
+TDeadline CServerClient::deadline() const {
+    return m_deadline;
+}
+
+bool CServerClient::expired() const {
+    return std::chrono::steady_clock::now() >= deadline();
+}
+
+void CServerClient::updateDeadline() {
+    m_deadline = std::min({m_handshakeDeadline, m_incoming.fdDeadline(), m_outgoing.fdDeadline()});
 }
 
 short CServerClient::pollEvents() const {

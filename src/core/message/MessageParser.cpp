@@ -89,7 +89,8 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CServ
                 Debug::log(ERR, "client at fd {} core protocol error: malformed message recvd (HW_MESSAGE_HANDSHAKE_ACK)", client->m_fd.get());
                 return 0;
             }
-            client->m_version = msg.m_version;
+            client->m_version           = msg.m_version;
+            client->m_handshakeDeadline = HYPRWIRE_NO_DEADLINE;
 
             TRACE(Debug::log(TRACE, "[{} @ {:.3f}] <- {}", client->m_fd.get(), steadyMillis(), msg.parseData()));
 

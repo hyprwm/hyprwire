@@ -290,7 +290,7 @@ Having fewer fds than `FD` arguments, or receiving fds that are not used by any 
 
 ## Limits
 
-A peer that exceeds these is disconnected.
+A peer that exceeds these is disconnected. The server only limits the handshake for connections that it accepts itself.
 
 | What                                    | Limit                 |
 |-----------------------------------------|-----------------------|
@@ -298,6 +298,9 @@ A peer that exceeds these is disconnected.
 | Array elements                          | 65535                 |
 | Message length                          | 4 MiB                 |
 | Unsent data per client (server)         | 16 MiB                |
+| Finishing the handshake (server)        | 5 seconds             |
+| Finishing a message with fds (server)   | 5 seconds             |
+| Taking a message with fds (server)      | 5 seconds             |
 | Versions in `HANDSHAKE_BEGIN`           | 255                   |
 | Protocols in `HANDSHAKE_PROTOCOLS`      | 2047                  |
 | Fds per message                         | 255                   |
