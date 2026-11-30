@@ -31,6 +31,7 @@ namespace Hyprwire {
 
         void                                           recheckPollFds();
         std::vector<pollfd>                            makePollFds() const;
+        int                                            pollTimeout() const;
         void                                           wakeup();
         bool                                           dispatchNewConnections();
         bool                                           dispatchExistingConnections();

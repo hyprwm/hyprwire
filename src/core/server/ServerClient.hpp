@@ -7,6 +7,7 @@
 #include <vector>
 #include "../message/MessageBuffer.hpp"
 #include "../socket/OutgoingQueue.hpp"
+#include "../../helpers/Defines.hpp"
 #include "../../helpers/Memory.hpp"
 
 namespace Hyprwire {
@@ -29,6 +30,9 @@ namespace Hyprwire {
         void                                    sendMessage(const IMessage& message);
         void                                    flush();
         short                                   pollEvents() const;
+        TDeadline                               deadline() const;
+        bool                                    expired() const;
+        void                                    updateDeadline();
         SP<CServerObject>                       createObject(const std::string& protocol, const std::string& object, uint32_t version, uint32_t seq);
         void                                    destroyObject(uint32_t id);
         void                                    onBind(SP<CServerObject> obj);
@@ -43,6 +47,8 @@ namespace Hyprwire {
         uint32_t                                m_version = 0, m_maxId = 1;
         bool                                    m_error = false;
 
+        TDeadline                               m_handshakeDeadline = HYPRWIRE_NO_DEADLINE;
+
         uint32_t                                m_scheduledRoundtripSeq = 0;
 
         CMessageBuffer                          m_incoming;
@@ -56,9 +62,13 @@ namespace Hyprwire {
         std::vector<std::string>                m_exposedProtocols;
 
       private:
-        void                            readPeerCredentials();
-        COutgoingQueue                  m_outgoing;
-        std::atomic<bool>               m_wantsWrite = false; // read by the polling thread
+        void           readPeerCredentials();
+        COutgoingQueue m_outgoing;
+
+        // read by the polling thread
+        std::atomic<bool>               m_wantsWrite = false;
+        std::atomic<TDeadline>          m_deadline   = HYPRWIRE_NO_DEADLINE;
+
         std::optional<SPeerCredentials> m_peerCredentials;
         std::function<void()>           m_disconnectHandler;
         bool                            m_disconnecting = false;

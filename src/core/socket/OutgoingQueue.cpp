@@ -1,7 +1,6 @@
 #include "OutgoingQueue.hpp"
 #include "SocketHelpers.hpp"
 #include "../message/messages/IMessage.hpp"
-#include "../../helpers/Defines.hpp"
 #include "../../helpers/Memory.hpp"
 
 #include <algorithm>
@@ -32,6 +31,9 @@ bool             COutgoingQueue::push(const IMessage& message) {
     m_bytes += message.m_data.size();
     m_fds += FDS.size();
 
+    if (m_fds && m_fdDeadline == HYPRWIRE_NO_DEADLINE)
+        m_fdDeadline = std::chrono::steady_clock::now() + HYPRWIRE_PEER_TIMEOUT;
+
     return std::ranges::all_of(chunk.fds, &CFileDescriptor::isValid);
 }
 
@@ -52,9 +54,13 @@ bool COutgoingQueue::flush(const CFileDescriptor& fd) {
         if (SENT < 0)
             return false;
 
+        if (!chunk.fds.empty()) {
+            m_fds -= chunk.fds.size();
+            chunk.fds.clear();
+            m_fdDeadline = m_fds ? std::chrono::steady_clock::now() + HYPRWIRE_PEER_TIMEOUT : HYPRWIRE_NO_DEADLINE;
+        }
+
         m_bytes -= SENT;
-        m_fds -= chunk.fds.size();
-        chunk.fds.clear();
         chunk.sent += SENT;
 
         if (chunk.sent == chunk.data.size())
@@ -62,6 +68,10 @@ bool COutgoingQueue::flush(const CFileDescriptor& fd) {
     }
 
     return true;
+}
+
+TDeadline COutgoingQueue::fdDeadline() const {
+    return m_fdDeadline;
 }
 
 bool COutgoingQueue::empty() const {

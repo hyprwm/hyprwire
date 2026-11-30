@@ -1,6 +1,4 @@
 #include "MessageBuffer.hpp"
-#include "../../helpers/Defines.hpp"
-
 #include <iterator>
 #include <utility>
 
@@ -17,6 +15,12 @@ eMessageParsingResult CMessageBuffer::next(SSocketRawParsedMessage& message) {
 
     if (RET == MESSAGE_PARSED_INCOMPLETE) {
         m_data.erase(m_data.begin(), m_data.begin() + std::exchange(m_consumed, 0));
+
+        if (m_fds.empty())
+            m_fdDeadline = HYPRWIRE_NO_DEADLINE;
+        else if (m_fdDeadline == HYPRWIRE_NO_DEADLINE)
+            m_fdDeadline = std::chrono::steady_clock::now() + HYPRWIRE_PEER_TIMEOUT;
+
         return RET;
     }
 
@@ -32,8 +36,13 @@ eMessageParsingResult CMessageBuffer::next(SSocketRawParsedMessage& message) {
 
     m_fds.erase(m_fds.begin(), FDS_END);
     m_consumed += FRAME.length();
+    m_fdDeadline = HYPRWIRE_NO_DEADLINE;
 
     return MESSAGE_PARSED_OK;
+}
+
+TDeadline CMessageBuffer::fdDeadline() const {
+    return m_fdDeadline;
 }
 
 bool CMessageBuffer::hasStrayFds() const {

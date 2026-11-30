@@ -1,6 +1,7 @@
 #include "ServerSocket.hpp"
 #include "ServerClient.hpp"
 #include "ServerObject.hpp"
+#include "../../helpers/Defines.hpp"
 #include "../../helpers/Memory.hpp"
 #include "../../helpers/Log.hpp"
 #include "../../helpers/Syscalls.hpp"
@@ -184,7 +185,7 @@ bool CServerSocket::dispatchEvents(bool block) {
 
     if (block) {
         recheckPollFds();
-        Syscalls::poll(m_pollfds.data(), m_pollfds.size(), -1);
+        Syscalls::poll(m_pollfds.data(), m_pollfds.size(), pollTimeout());
         dispatchPasses();
     }
 
@@ -313,6 +314,21 @@ std::vector<pollfd> CServerSocket::makePollFds() const {
     return pollfds;
 }
 
+// until the next deadline of a client
+int CServerSocket::pollTimeout() const {
+    auto deadline = HYPRWIRE_NO_DEADLINE;
+
+    for (const auto& c : m_clients) {
+        deadline = std::min(deadline, c->deadline());
+    }
+
+    if (deadline == HYPRWIRE_NO_DEADLINE)
+        return -1;
+
+    const auto REMAINING = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+    return std::max<int>(REMAINING.count(), 0);
+}
+
 bool CServerSocket::dispatchNewConnections() {
     if (m_isEmptyListener)
         return false;
@@ -334,10 +350,14 @@ bool CServerSocket::dispatchNewConnections() {
         if (FD < 0)
             break;
 
-        if (!createClient(FD)) {
+        const auto CLIENT = createClient(FD);
+        if (!CLIENT) {
             Debug::log(ERR, "[{} @ {:.3f}] Failed to create a new client", FD, steadyMillis());
             continue;
         }
+
+        CLIENT->m_handshakeDeadline = std::chrono::steady_clock::now() + HYPRWIRE_PEER_TIMEOUT;
+        CLIENT->updateDeadline();
 
         accepted = true;
     }
@@ -368,7 +388,7 @@ bool CServerSocket::dispatchExistingConnections() {
     for (size_t i = internalFds(); i < m_pollfds.size(); ++i) {
         const auto& client = m_clients.at(i - internalFds());
         const auto  events = m_pollfds.at(i).revents;
-        if (client->m_error || (events & (POLLIN | POLLOUT | POLLHUP | POLLERR | POLLNVAL)))
+        if (client->m_error || client->expired() || (events & (POLLIN | POLLOUT | POLLHUP | POLLERR | POLLNVAL)))
             ready.push_back({client, events});
     }
 
@@ -383,6 +403,12 @@ bool CServerSocket::dispatchExistingConnections() {
 
         if (events & (POLLHUP | POLLERR | POLLNVAL))
             client->m_error = true;
+
+        // only now, as we might have been the slow ones
+        if (!client->m_error && client->expired()) {
+            Debug::log(ERR, "[{} @ {:.3f}] Client timed out, disconnecting", client->m_fd.get(), steadyMillis());
+            client->m_error = true;
+        }
 
         needsPollRecheck |= client->m_error;
     }
@@ -407,7 +433,9 @@ bool CServerSocket::dispatchExistingConnections() {
 
 // returns whether it might have more to say
 bool CServerSocket::dispatchClient(SP<CServerClient> client) {
-    auto data = parseFromFd(client->m_fd);
+    CScopeGuard x([&client] { client->updateDeadline(); });
+
+    auto        data = parseFromFd(client->m_fd);
 
     if (data.bad) {
         client->sendMessage(CFatalErrorMessage(nullptr, -1, "fatal: invalid message on wire"));
@@ -463,11 +491,12 @@ int CServerSocket::extractLoopFD() {
             while (m_threadCanPoll) {
                 m_pollmtx.lock();
 
-                auto pollfds = makePollFds();
+                auto       pollfds = makePollFds();
+                const auto TIMEOUT = pollTimeout();
 
                 m_pollmtx.unlock();
 
-                Syscalls::poll(pollfds.data(), pollfds.size(), -1);
+                Syscalls::poll(pollfds.data(), pollfds.size(), TIMEOUT);
 
                 if (!m_threadCanPoll)
                     return;

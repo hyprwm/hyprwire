@@ -4,9 +4,16 @@
 #include <hyprutils/os/FileDescriptor.hpp>
 
 #include "core/client/ClientSocket.hpp"
+#include "core/message/messages/GenericProtocolMessage.hpp"
+#include "core/message/messages/HandshakeAck.hpp"
+#include "core/message/messages/Hello.hpp"
 #include "core/message/messages/RoundtripRequest.hpp"
 #include "core/server/ServerClient.hpp"
 #include "core/server/ServerSocket.hpp"
+#include "core/socket/SocketHelpers.hpp"
+#include "helpers/Defines.hpp"
+
+#include <hyprwire/core/types/MessageMagic.hpp>
 
 #include <atomic>
 #include <filesystem>
@@ -118,4 +125,144 @@ TEST(DispatchLimits, ClientsAreRejectedOnceOutOfFds) {
     const auto ACCEPTED = connectTo(PATH);
     server->dispatchEvents(false);
     EXPECT_EQ(server->m_clients.size(), 1u);
+}
+
+class CDeadlinesTest : public testing::Test {
+  protected:
+    void SetUp() override {
+        m_path   = socketPath("deadlines");
+        m_server = reinterpretPointerCast<CServerSocket>(IServerSocket::open(m_path));
+        ASSERT_NE(m_server, nullptr);
+
+        m_peer = connectTo(m_path);
+        m_server->dispatchEvents(false);
+        ASSERT_EQ(m_server->m_clients.size(), 1u);
+        m_client = m_server->m_clients.front();
+    }
+
+    void send(const std::vector<uint8_t>& data) {
+        ASSERT_EQ(write(m_peer.get(), data.data(), data.size()), sc<ssize_t>(data.size()));
+        m_server->dispatchEvents(false);
+    }
+
+    void sendWithFd(const std::vector<uint8_t>& data) {
+        const CFileDescriptor FD{open("/dev/null", O_RDONLY | O_CLOEXEC)};
+        ASSERT_EQ(sendToFd(m_peer, data, {&FD, 1}), sc<ssize_t>(data.size()));
+        m_server->dispatchEvents(false);
+    }
+
+    void handshake() {
+        send(CHelloMessage().m_data);
+        send(CHandshakeAckMessage(1).m_data);
+    }
+
+    bool hasDeadline() {
+        return m_client->deadline() != HYPRWIRE_NO_DEADLINE;
+    }
+
+    std::string       m_path;
+    SP<CServerSocket> m_server;
+    SP<CServerClient> m_client;
+    CFileDescriptor   m_peer;
+};
+
+TEST_F(CDeadlinesTest, HandshakesMustFinish) {
+    EXPECT_TRUE(hasDeadline());
+    send(CHelloMessage().m_data);
+    EXPECT_TRUE(hasDeadline());
+    send(CHandshakeAckMessage(1).m_data);
+    EXPECT_FALSE(hasDeadline());
+    EXPECT_FALSE(m_client->m_error);
+}
+
+TEST_F(CDeadlinesTest, ExpiredClientsAreDisconnected) {
+    m_client->m_handshakeDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    m_client->updateDeadline();
+
+    m_server->dispatchEvents(false);
+    EXPECT_EQ(m_server->m_clients.size(), 1u);
+
+    // nothing else would wake it up
+    m_server->dispatchEvents(true);
+    EXPECT_TRUE(m_server->m_clients.empty());
+
+    char byte = 0;
+    EXPECT_EQ(recv(m_peer.get(), &byte, 1, MSG_DONTWAIT), 0);
+}
+
+TEST_F(CDeadlinesTest, ASlowServerDoesNotBlameItsClients) {
+    const auto EXPIRE = [this] {
+        m_client->m_handshakeDeadline = std::chrono::steady_clock::now();
+        m_client->updateDeadline();
+    };
+
+    // already sent by the time we look
+    EXPIRE();
+    send(CHelloMessage().m_data);
+    EXPECT_FALSE(m_client->m_error);
+
+    EXPIRE();
+    send(CHandshakeAckMessage(1).m_data);
+    EXPECT_FALSE(m_client->m_error);
+    EXPECT_FALSE(hasDeadline());
+}
+
+TEST_F(CDeadlinesTest, LoopFdSignalsExpiredClients) {
+    m_client->m_handshakeDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    m_client->updateDeadline();
+
+    pollfd pfd = {.fd = m_server->extractLoopFD(), .events = POLLIN, .revents = 0};
+    while (!m_server->m_clients.empty() && poll(&pfd, 1, 2000) > 0) {
+        m_server->dispatchEvents(false);
+    }
+
+    EXPECT_TRUE(m_server->m_clients.empty());
+}
+
+TEST_F(CDeadlinesTest, AddedClientsMayTakeTheirTime) {
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds), 0);
+    const CFileDescriptor PEER{fds[1]};
+    const auto            ADDED = reinterpretPointerCast<CServerClient>(m_server->addClient(fds[0]));
+
+    EXPECT_EQ(ADDED->deadline(), HYPRWIRE_NO_DEADLINE);
+}
+
+TEST_F(CDeadlinesTest, MessagesWithFdsMustFinish) {
+    handshake();
+
+    // without fds, there's nothing to run out of
+    send({HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE});
+    EXPECT_FALSE(hasDeadline());
+
+    sendWithFd({HW_MESSAGE_MAGIC_TYPE_OBJECT, 1});
+    EXPECT_TRUE(hasDeadline());
+
+    // dripping doesn't help
+    const auto DEADLINE = m_client->deadline();
+    send({0});
+    EXPECT_EQ(m_client->deadline(), DEADLINE);
+    EXPECT_FALSE(m_client->m_error);
+}
+
+TEST_F(CDeadlinesTest, MessagesWithFdsMustBeTaken) {
+    handshake();
+
+    const CGenericProtocolMessage FILLER(std::vector<uint8_t>(1024, 'x'), {});
+    for (size_t i = 0; i < 1000; ++i) {
+        m_client->sendMessage(FILLER);
+    }
+    EXPECT_FALSE(hasDeadline());
+
+    std::vector<CFileDescriptor> fds;
+    fds.emplace_back(open("/dev/null", O_RDONLY | O_CLOEXEC));
+    m_client->sendMessage(CGenericProtocolMessage(std::vector<uint8_t>(16, 'x'), std::move(fds)));
+    EXPECT_TRUE(hasDeadline());
+
+    while (!parseFromFd(m_peer).data.empty()) {
+        m_server->dispatchEvents(false);
+    }
+
+    EXPECT_FALSE(hasDeadline());
+    EXPECT_FALSE(m_client->m_error);
 }
