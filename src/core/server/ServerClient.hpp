@@ -2,9 +2,11 @@
 
 #include <hyprutils/os/FileDescriptor.hpp>
 #include <hyprwire/core/ServerSocket.hpp>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 #include "../message/MessageBuffer.hpp"
+#include "../socket/OutgoingQueue.hpp"
 #include "../../helpers/Memory.hpp"
 
 namespace Hyprwire {
@@ -25,6 +27,8 @@ namespace Hyprwire {
 
         void                                    disconnect();
         void                                    sendMessage(const IMessage& message);
+        void                                    flush();
+        short                                   pollEvents() const;
         SP<CServerObject>                       createObject(const std::string& protocol, const std::string& object, uint32_t version, uint32_t seq);
         void                                    destroyObject(uint32_t id);
         void                                    onBind(SP<CServerObject> obj);
@@ -53,6 +57,8 @@ namespace Hyprwire {
 
       private:
         void                            readPeerCredentials();
+        COutgoingQueue                  m_outgoing;
+        std::atomic<bool>               m_wantsWrite = false; // read by the polling thread
         std::optional<SPeerCredentials> m_peerCredentials;
         std::function<void()>           m_disconnectHandler;
         bool                            m_disconnecting = false;

@@ -290,11 +290,14 @@ Having fewer fds than `FD` arguments, or receiving fds that are not used by any 
 
 ## Limits
 
+A peer that exceeds these is disconnected.
+
 | What                                    | Limit                 |
 |-----------------------------------------|-----------------------|
 | VLQ length                              | 4 bytes (`2^28 - 1`)  |
 | Array elements                          | 65535                 |
 | Message length                          | 4 MiB                 |
+| Unsent data per client (server)         | 16 MiB                |
 | Versions in `HANDSHAKE_BEGIN`           | 255                   |
 | Protocols in `HANDSHAKE_PROTOCOLS`      | 2047                  |
 | Fds per message                         | 255                   |

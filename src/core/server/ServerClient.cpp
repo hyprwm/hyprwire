@@ -7,16 +7,17 @@
 #include "../message/messages/FatalProtocolError.hpp"
 #include "../../helpers/Defines.hpp"
 #include "../../helpers/Log.hpp"
-#include "../../helpers/Syscalls.hpp"
 #include "../../Macros.hpp"
 
 #include <hyprwire/core/implementation/ServerImpl.hpp>
 #include <hyprwire/core/implementation/Spec.hpp>
 
+#include <sys/poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 #if defined(__FreeBSD__)
@@ -117,48 +118,32 @@ void CServerClient::sendMessage(const IMessage& message) {
         return;
     }
 
-    // NOLINTNEXTLINE
-    msghdr      msg = {0}; // NOLINTNEXTLINE
-    iovec       io  = {0};
+    if (!m_fd.isValid())
+        return;
 
-    const auto& FDS = message.fds();
-
-    // fucking evil!
-    io.iov_base    = cc<void*>(rc<const void*>(message.m_data.data()));
-    io.iov_len     = message.m_data.size();
-    msg.msg_iov    = &io;
-    msg.msg_iovlen = 1;
-
-    std::vector<uint8_t> controlBuf;
-
-    if (!FDS.empty()) {
-        controlBuf.resize(CMSG_SPACE(sizeof(int) * FDS.size()));
-
-        msg.msg_control    = controlBuf.data();
-        msg.msg_controllen = controlBuf.size();
-
-        cmsghdr* cmsg    = CMSG_FIRSTHDR(&msg);
-        cmsg->cmsg_level = SOL_SOCKET;
-        cmsg->cmsg_type  = SCM_RIGHTS;
-        cmsg->cmsg_len   = CMSG_LEN(sizeof(int) * FDS.size());
-
-        int* data = rc<int*>(CMSG_DATA(cmsg));
-        for (size_t i = 0; i < FDS.size(); ++i) {
-            data[i] = FDS.at(i).get();
-        }
+    if (!m_outgoing.push(message)) {
+        Debug::log(ERR, "[{} @ {:.3f}] Error: client is too far behind, disconnecting", m_fd.get(), steadyMillis());
+        m_error = true;
     }
 
-    while (m_fd.isValid()) {
-        int ret = Syscalls::sendmsg(m_fd.get(), &msg, MSG_NOSIGNAL);
-        if (ret < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
-            pollfd pfd = {
-                .fd     = m_fd.get(),
-                .events = POLLOUT | POLLWRBAND,
-            };
-            Syscalls::poll(&pfd, 1, -1);
-        } else
-            break;
+    flush();
+
+    // whoever polls has to do the rest
+    if (m_server && (m_error || m_wantsWrite))
+        m_server->wakeup();
+}
+
+void CServerClient::flush() {
+    if (!m_outgoing.flush(m_fd)) {
+        Debug::log(ERR, "[{} @ {:.3f}] Error: failed to send, disconnecting: {}", m_fd.get(), steadyMillis(), strerror(errno));
+        m_error = true;
     }
+
+    m_wantsWrite = !m_outgoing.empty();
+}
+
+short CServerClient::pollEvents() const {
+    return m_wantsWrite ? POLLIN | POLLOUT : POLLIN;
 }
 
 SP<CServerObject> CServerClient::createObject(const std::string& protocol, const std::string& object, uint32_t version, uint32_t seq) {

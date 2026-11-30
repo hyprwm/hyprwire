@@ -35,6 +35,8 @@ using namespace Hyprutils::Utils;
 
 namespace {
     std::chrono::milliseconds g_handshakeMax = std::chrono::milliseconds(5000);
+
+    constexpr auto            SEND_TIMEOUT = std::chrono::milliseconds(5000);
 }
 
 SP<IClientSocket> IClientSocket::open(const std::string& path) {
@@ -237,47 +239,40 @@ void CClientSocket::sendMessage(const IMessage& message) {
         return;
     }
 
-    // NOLINTNEXTLINE
-    msghdr      msg = {0}; // NOLINTNEXTLINE
-    iovec       io  = {0};
+    const auto                       DEADLINE = std::chrono::steady_clock::now() + SEND_TIMEOUT;
+    std::span<const uint8_t>         data     = message.m_data;
+    std::span<const CFileDescriptor> fds      = message.fds();
 
-    const auto& FDS = message.fds();
+    while (m_fd.isValid() && !data.empty()) {
+        const auto SENT = sendToFd(m_fd, data, fds);
 
-    // fucking evil!
-    io.iov_base    = cc<void*>(rc<const void*>(message.m_data.data()));
-    io.iov_len     = message.m_data.size();
-    msg.msg_iov    = &io;
-    msg.msg_iovlen = 1;
-
-    std::vector<uint8_t> controlBuf;
-
-    if (!FDS.empty()) {
-        controlBuf.resize(CMSG_SPACE(sizeof(int) * FDS.size()));
-
-        msg.msg_control    = controlBuf.data();
-        msg.msg_controllen = controlBuf.size();
-
-        cmsghdr* cmsg    = CMSG_FIRSTHDR(&msg);
-        cmsg->cmsg_level = SOL_SOCKET;
-        cmsg->cmsg_type  = SCM_RIGHTS;
-        cmsg->cmsg_len   = CMSG_LEN(sizeof(int) * FDS.size());
-
-        int* data = rc<int*>(CMSG_DATA(cmsg));
-        for (size_t i = 0; i < FDS.size(); ++i) {
-            data[i] = FDS.at(i).get();
+        if (SENT >= 0) {
+            data = data.subspan(SENT);
+            fds  = {};
+            continue;
         }
-    }
 
-    while (m_fd.isValid()) {
-        int ret = Syscalls::sendmsg(m_fd.get(), &msg, MSG_NOSIGNAL);
-        if (ret < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
-            pollfd pfd = {
-                .fd     = m_fd.get(),
-                .events = POLLOUT | POLLWRBAND,
-            };
-            Syscalls::poll(&pfd, 1, -1);
-        } else
-            break;
+        // we'll find out when receiving, there might still be something left
+        if (errno == EPIPE || errno == ECONNRESET)
+            return;
+
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            Debug::log(ERR, "fatal: failed to send to the server: {}", strerror(errno));
+            m_error = true;
+            return;
+        }
+
+        const auto REMAINING = std::chrono::ceil<std::chrono::milliseconds>(DEADLINE - std::chrono::steady_clock::now()).count();
+        pollfd     pfd       = {
+            .fd     = m_fd.get(),
+            .events = POLLOUT,
+        };
+
+        if (REMAINING <= 0 || Syscalls::poll(&pfd, 1, sc<int>(REMAINING)) == 0) {
+            Debug::log(ERR, "fatal: the server is not receiving");
+            m_error = true;
+            return;
+        }
     }
 }
 

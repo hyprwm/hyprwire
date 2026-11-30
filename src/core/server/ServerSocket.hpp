@@ -30,6 +30,8 @@ namespace Hyprwire {
         virtual void                                   setNewClientHandler(std::function<void(Hyprutils::Memory::CSharedPointer<IServerClient>)>&& fn) override;
 
         void                                           recheckPollFds();
+        std::vector<pollfd>                            makePollFds() const;
+        void                                           wakeup();
         bool                                           dispatchNewConnections();
         bool                                           dispatchExistingConnections();
         bool                                           dispatchPending();
