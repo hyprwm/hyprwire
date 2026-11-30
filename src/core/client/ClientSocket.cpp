@@ -388,7 +388,7 @@ SP<CClientObject> CClientSocket::beginBindProtocol(const SP<IProtocolSpec>& spec
     return object;
 }
 
-SP<CClientObject> CClientSocket::makeObject(const std::string& protocolName, const std::string& objectName, uint32_t seq) {
+SP<CClientObject> CClientSocket::makeObject(const std::string& protocolName, const std::string& objectName, uint32_t version, uint32_t seq) {
     auto object            = makeShared<CClientObject>(m_self.lock());
     object->m_self         = object;
     object->m_protocolName = protocolName;
@@ -411,7 +411,7 @@ SP<CClientObject> CClientSocket::makeObject(const std::string& protocolName, con
         return nullptr;
 
     object->m_seq     = seq;
-    object->m_version = 0; // TODO: client version doesn't matter that much, but for verification's sake we could fix this
+    object->m_version = version;
     m_objects.emplace_back(object);
     return object;
 }
@@ -430,7 +430,8 @@ void CClientSocket::onGeneric(CGenericProtocolMessage& msg) {
     SP<CClientObject> object;
 
     for (const auto& o : m_objects) {
-        if (o && o->m_id == msg.m_object) {
+        // unconfirmed objects have no id yet
+        if (o && o->m_id != 0 && o->m_id == msg.m_object) {
             object = o;
             break;
         }

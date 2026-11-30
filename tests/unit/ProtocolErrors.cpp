@@ -108,6 +108,48 @@ static void onUint(IObject*, uint32_t) {
     ++g_calls;
 }
 
+TEST_F(CProtocolErrorsTest, ClientDisconnectsOnMalformedCalls) {
+    auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    auto object = makeObject<CClientObject>(7);
+    object->listen(0, rc<void*>(onUint));
+    client->m_objects.emplace_back(object);
+    object->m_client = client;
+    g_calls          = 0;
+
+    sendCall(7, 0, {HW_MESSAGE_MAGIC_TYPE_UINT, 1, 0, 0, 0, HW_MESSAGE_MAGIC_END});
+    EXPECT_TRUE(client->dispatchEvents(false));
+    EXPECT_EQ(g_calls, 1);
+
+    sendCall(7, 0, {HW_MESSAGE_MAGIC_TYPE_INT, 1, 0, 0, 0, HW_MESSAGE_MAGIC_END});
+    EXPECT_FALSE(client->dispatchEvents(false));
+    EXPECT_EQ(g_calls, 1);
+    EXPECT_EQ(client->extractLoopFD(), -1);
+}
+
+TEST_F(CProtocolErrorsTest, ClientNeverDispatchesToUnconfirmedObjects) {
+    auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    auto object = makeObject<CClientObject>(0);
+    object->listen(0, rc<void*>(onUint));
+    client->m_objects.emplace_back(object);
+    g_calls = 0;
+
+    sendCall(0, 0, {HW_MESSAGE_MAGIC_TYPE_UINT, 1, 0, 0, 0, HW_MESSAGE_MAGIC_END});
+    EXPECT_FALSE(client->dispatchEvents(false));
+    EXPECT_EQ(g_calls, 0);
+}
+
+TEST_F(CProtocolErrorsTest, ReturnedObjectsInheritTheVersion) {
+    auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    client->addImplementation(makeShared<CProtocolErrorsClientImpl>());
+
+    auto parent      = makeObject<CClientObject>(7);
+    parent->m_client = client;
+
+    auto child = reinterpretPointerCast<CClientObject>(client->objectForSeq(parent->call(1)));
+    ASSERT_NE(child, nullptr);
+    EXPECT_EQ(child->m_version, 3u);
+}
+
 TEST_F(CProtocolErrorsTest, ErrorOnAnObjectOfAGoneClientIsHarmless) {
     auto object = makeObject<CServerObject>(7);
 

@@ -46,7 +46,7 @@ namespace Hyprwire {
         void                                           onGeneric(CGenericProtocolMessage& msg);
         void                                           destroyObject(uint32_t id);
         void                                           collectOrphanedObjects();
-        SP<CClientObject>                              makeObject(const std::string& protocolName, const std::string& objectName, uint32_t seq);
+        SP<CClientObject>                              makeObject(const std::string& protocolName, const std::string& objectName, uint32_t version, uint32_t seq);
         void                                           waitForObject(SP<IWireObject>);
 
         void                                           disconnectOnError();
