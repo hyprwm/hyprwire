@@ -141,7 +141,7 @@ void CServerClient::sendMessage(const IMessage& message) {
     }
 
     while (m_fd.isValid()) {
-        int ret = Syscalls::sendmsg(m_fd.get(), &msg, 0);
+        int ret = Syscalls::sendmsg(m_fd.get(), &msg, MSG_NOSIGNAL);
         if (ret < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
             pollfd pfd = {
                 .fd     = m_fd.get(),
