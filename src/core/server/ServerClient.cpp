@@ -136,7 +136,7 @@ void CServerClient::sendMessage(const IMessage& message) {
 
         int* data = rc<int*>(CMSG_DATA(cmsg));
         for (size_t i = 0; i < FDS.size(); ++i) {
-            data[i] = FDS.at(i);
+            data[i] = FDS.at(i).get();
         }
     }
 
@@ -239,7 +239,7 @@ void CServerClient::onBind(SP<CServerObject> obj) {
     }
 }
 
-void CServerClient::onGeneric(const CGenericProtocolMessage& msg) {
+void CServerClient::onGeneric(CGenericProtocolMessage& msg) {
     SP<CServerObject> object;
 
     for (const auto& o : m_objects) {
@@ -257,7 +257,7 @@ void CServerClient::onGeneric(const CGenericProtocolMessage& msg) {
         return;
     }
 
-    object->called(msg.m_method, msg.m_dataSpan, msg.m_fds);
+    object->called(msg.m_method, msg.m_dataSpan, std::move(msg.m_fds));
 }
 
 int CServerClient::getPID() {

@@ -13,6 +13,8 @@
 
 #include <hyprwire/core/types/MessageMagic.hpp>
 
+#include <fcntl.h>
+
 using namespace Hyprwire;
 
 namespace {
@@ -47,8 +49,8 @@ TEST(MessageParserMatrix, ServerParserReportsStrayFds) {
 
     SSocketRawParsedMessage raw = {
         .data = CHelloMessage().m_data,
-        .fds  = {123},
     };
+    raw.fds.emplace_back(open("/dev/null", O_RDONLY | O_CLOEXEC));
 
     EXPECT_EQ(parser.handleMessage(raw, serverClient), MESSAGE_PARSED_STRAY_FDS);
 }
@@ -86,8 +88,8 @@ TEST(MessageParserMatrix, ClientParserReportsStrayFds) {
 
     SSocketRawParsedMessage    raw = {
         .data = protocols.m_data,
-        .fds  = {11},
     };
+    raw.fds.emplace_back(open("/dev/null", O_RDONLY | O_CLOEXEC));
 
     EXPECT_EQ(parser.handleMessage(raw, client), MESSAGE_PARSED_STRAY_FDS);
     EXPECT_TRUE(client->m_handshakeDone);

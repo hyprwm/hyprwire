@@ -6,12 +6,14 @@
 #include "../../../helpers/Log.hpp"
 
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 #include <hyprwire/core/types/MessageMagic.hpp>
 
 using namespace Hyprwire;
+using namespace Hyprutils::OS;
 
-CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& data, std::vector<int>& fds, size_t offset) {
+CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& data, std::vector<CFileDescriptor>& fds, size_t offset) {
     m_type = HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE;
 
     try {
@@ -28,7 +30,8 @@ CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& dat
 
         m_method = readUint(data, offset + 7);
 
-        size_t i = 11;
+        size_t i       = 11;
+        size_t fdCount = 0;
         while (data.at(offset + i) != HW_MESSAGE_MAGIC_END) {
             switch (sc<eMessageMagic>(data.at(offset + i))) {
                 case HW_MESSAGE_MAGIC_TYPE_UINT:
@@ -71,15 +74,7 @@ CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& dat
                             break;
                         }
                         case HW_MESSAGE_MAGIC_TYPE_FD: {
-                            for (size_t j = 0; j < arrLen; ++j) {
-                                if (fds.empty())
-                                    return;
-
-                                m_fds.emplace_back(fds[0]);
-                                fds.erase(fds.begin(), fds.begin() + 1);
-                            }
-
-                            i += 0;
+                            fdCount += arrLen;
                             break;
                         }
                         default: {
@@ -92,14 +87,7 @@ CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& dat
                     break;
                 }
                 case HW_MESSAGE_MAGIC_TYPE_FD: {
-                    if (fds.empty()) {
-                        Debug::log(TRACE, "GenericProtocolMessage: HW_MESSAGE_MAGIC_TYPE_FD but fd queue is empty");
-                        return;
-                    }
-
-                    m_fds.emplace_back(fds[0]);
-                    fds.erase(fds.begin(), fds.begin() + 1);
-
+                    fdCount += 1;
                     i += 1;
                     break;
                 }
@@ -109,6 +97,15 @@ CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& dat
                 }
             }
         }
+
+        if (fdCount > fds.size()) {
+            Debug::log(TRACE, "GenericProtocolMessage: message needs {} fds, but only {} are queued", fdCount, fds.size());
+            return;
+        }
+
+        const auto FDS_END = fds.begin() + fdCount;
+        m_fds.assign(std::make_move_iterator(fds.begin()), std::make_move_iterator(FDS_END));
+        fds.erase(fds.begin(), FDS_END);
 
         m_len = i + 1;
 
@@ -120,12 +117,12 @@ CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& dat
     } catch (std::out_of_range& e) { m_len = 0; }
 }
 
-CGenericProtocolMessage::CGenericProtocolMessage(std::vector<uint8_t>&& data, std::vector<int>&& fds) : m_fds(std::move(fds)) {
+CGenericProtocolMessage::CGenericProtocolMessage(std::vector<uint8_t>&& data, std::vector<CFileDescriptor>&& fds) : m_fds(std::move(fds)) {
     m_data = std::move(data);
     m_type = HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE;
 }
 
-const std::vector<int>& CGenericProtocolMessage::fds() const {
+const std::vector<CFileDescriptor>& CGenericProtocolMessage::fds() const {
     return m_fds;
 }
 

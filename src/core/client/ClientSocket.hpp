@@ -43,7 +43,7 @@ namespace Hyprwire {
         void                                           serverSpecs(const std::vector<std::string>& s);
         void                                           recheckPollFds();
         void                                           onSeq(uint32_t seq, uint32_t id);
-        void                                           onGeneric(const CGenericProtocolMessage& msg);
+        void                                           onGeneric(CGenericProtocolMessage& msg);
         void                                           destroyObject(uint32_t id);
         void                                           collectOrphanedObjects();
         SP<CClientObject>                              makeObject(const std::string& protocolName, const std::string& objectName, uint32_t seq);

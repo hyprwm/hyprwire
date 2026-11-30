@@ -8,11 +8,22 @@
 
 #include <cstring>
 
+#include <fcntl.h>
+
 using namespace Hyprwire;
+using namespace Hyprutils::OS;
 
 static void appendU32(std::vector<uint8_t>& data, uint32_t value) {
     data.resize(data.size() + 4);
     std::memcpy(data.data() + data.size() - 4, &value, sizeof(value));
+}
+
+static std::vector<CFileDescriptor> openFds(size_t count) {
+    std::vector<CFileDescriptor> fds;
+    for (size_t i = 0; i < count; ++i) {
+        fds.emplace_back(open("/dev/null", O_RDONLY | O_CLOEXEC));
+    }
+    return fds;
 }
 
 static std::vector<uint8_t> makeGenericHeader(uint32_t object, uint32_t method) {
@@ -33,8 +44,8 @@ TEST(MessagesGenericProtocol, ParsesObjectMethodAndPayloadSpan) {
     appendU32(raw, 55);
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    std::vector<int>        fds;
-    CGenericProtocolMessage msg(raw, fds, 0);
+    std::vector<CFileDescriptor> fds;
+    CGenericProtocolMessage      msg(raw, fds, 0);
 
     ASSERT_EQ(msg.m_len, raw.size());
     EXPECT_EQ(msg.m_object, 0xABCDu);
@@ -51,12 +62,13 @@ TEST(MessagesGenericProtocol, ConsumesSingleFdToken) {
     raw.push_back(HW_MESSAGE_MAGIC_TYPE_FD);
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    std::vector<int>        fds = {11};
+    auto                    fds = openFds(1);
+    const int               FD  = fds[0].get();
     CGenericProtocolMessage msg(raw, fds, 0);
 
     ASSERT_EQ(msg.m_len, raw.size());
     ASSERT_EQ(msg.m_fds.size(), 1u);
-    EXPECT_EQ(msg.m_fds[0], 11);
+    EXPECT_EQ(msg.m_fds[0].get(), FD);
     EXPECT_TRUE(fds.empty());
 }
 
@@ -70,13 +82,14 @@ TEST(MessagesGenericProtocol, ConsumesArrayFdTokens) {
     raw.insert(raw.end(), count.begin(), count.end());
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    std::vector<int>        fds = {4, 5};
+    auto                    fds   = openFds(2);
+    const int               FIRST = fds[0].get(), SECOND = fds[1].get();
     CGenericProtocolMessage msg(raw, fds, 0);
 
     ASSERT_EQ(msg.m_len, raw.size());
     ASSERT_EQ(msg.m_fds.size(), 2u);
-    EXPECT_EQ(msg.m_fds[0], 4);
-    EXPECT_EQ(msg.m_fds[1], 5);
+    EXPECT_EQ(msg.m_fds[0].get(), FIRST);
+    EXPECT_EQ(msg.m_fds[1].get(), SECOND);
     EXPECT_TRUE(fds.empty());
 }
 
@@ -85,8 +98,8 @@ TEST(MessagesGenericProtocol, RejectsFdTokenWithEmptyFdQueue) {
     raw.push_back(HW_MESSAGE_MAGIC_TYPE_FD);
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    std::vector<int>        fds;
-    CGenericProtocolMessage msg(raw, fds, 0);
+    std::vector<CFileDescriptor> fds;
+    CGenericProtocolMessage      msg(raw, fds, 0);
 
     EXPECT_EQ(msg.m_len, 0);
 }
@@ -98,8 +111,8 @@ TEST(MessagesGenericProtocol, RejectsInvalidArrayType) {
     raw.push_back(0x00);                 // arrLen varint = 0
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    std::vector<int>        fds;
-    CGenericProtocolMessage msg(raw, fds, 0);
+    std::vector<CFileDescriptor> fds;
+    CGenericProtocolMessage      msg(raw, fds, 0);
 
     EXPECT_EQ(msg.m_len, 0);
 }
@@ -113,8 +126,8 @@ TEST(MessagesGenericProtocol, RejectsTooLargeArray) {
     const auto oversized = parser.encodeVarInt(HYPRWIRE_MAX_ARRAY_LENGTH + 1);
     raw.insert(raw.end(), oversized.begin(), oversized.end());
 
-    std::vector<int>        fds;
-    CGenericProtocolMessage msg(raw, fds, 0);
+    std::vector<CFileDescriptor> fds;
+    CGenericProtocolMessage      msg(raw, fds, 0);
 
     EXPECT_EQ(msg.m_len, 0);
 }
@@ -128,8 +141,8 @@ TEST(MessagesGenericProtocol, AcceptsMaxLengthArray) {
     raw.resize(raw.size() + (sizeof(uint32_t) * HYPRWIRE_MAX_ARRAY_LENGTH));
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    std::vector<int>        fds;
-    CGenericProtocolMessage msg(raw, fds, 0);
+    std::vector<CFileDescriptor> fds;
+    CGenericProtocolMessage      msg(raw, fds, 0);
 
     EXPECT_EQ(msg.m_len, raw.size());
 }
@@ -143,8 +156,8 @@ TEST(MessagesGenericProtocol, RejectsArrayStringOverrunningBuffer) {
     raw.append_range(parser.encodeVarInt(1 << 27));
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    std::vector<int>        fds;
-    CGenericProtocolMessage msg(raw, fds, 0);
+    std::vector<CFileDescriptor> fds;
+    CGenericProtocolMessage      msg(raw, fds, 0);
 
     EXPECT_EQ(msg.m_len, 0);
 }
@@ -153,7 +166,7 @@ TEST(MessagesGenericProtocol, ResolveSeqUpdatesObjectAndSerializedPayload) {
     auto raw = makeGenericHeader(1, 9);
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
-    CGenericProtocolMessage msg(std::move(raw), std::vector<int>{});
+    CGenericProtocolMessage msg(std::move(raw), std::vector<CFileDescriptor>{});
     msg.resolveSeq(0xAABBCCDD);
 
     EXPECT_EQ(msg.m_object, 0xAABBCCDDu);

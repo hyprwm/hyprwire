@@ -17,9 +17,11 @@
 #include <cstdarg>
 #include <cstring>
 #include <string_view>
+#include <fcntl.h>
 #include <ffi.h>
 
 using namespace Hyprwire;
+using namespace Hyprutils::OS;
 using namespace Hyprutils::Utils;
 
 namespace {
@@ -100,8 +102,8 @@ uint32_t IWireObject::call(uint32_t id, ...) {
         m_destroyed = true;
 
     // encode the message
-    std::vector<uint8_t> data;
-    std::vector<int>     fds;
+    std::vector<uint8_t>         data;
+    std::vector<CFileDescriptor> fds;
     data.emplace_back(HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE);
     data.emplace_back(HW_MESSAGE_MAGIC_TYPE_OBJECT);
 
@@ -202,7 +204,7 @@ uint32_t IWireObject::call(uint32_t id, ...) {
                     }
                     case HW_MESSAGE_MAGIC_TYPE_FD: {
                         for (size_t j = 0; j < arrayLen; ++j) {
-                            fds.emplace_back(rc<int32_t*>(arrayData)[j]);
+                            fds.emplace_back(fcntl(rc<int32_t*>(arrayData)[j], F_DUPFD_CLOEXEC, 0));
                         }
                         break;
                     }
@@ -227,8 +229,8 @@ uint32_t IWireObject::call(uint32_t id, ...) {
             case HW_MESSAGE_MAGIC_TYPE_FD: {
                 data.emplace_back(HW_MESSAGE_MAGIC_TYPE_FD);
 
-                // add fd to our message
-                fds.emplace_back(va_arg(va, int32_t));
+                // the message might be sent later, so it needs its own
+                fds.emplace_back(fcntl(va_arg(va, int32_t), F_DUPFD_CLOEXEC, 0));
                 break;
             }
 
@@ -237,6 +239,12 @@ uint32_t IWireObject::call(uint32_t id, ...) {
     }
 
     data.emplace_back(HW_MESSAGE_MAGIC_END);
+
+    if (!std::ranges::all_of(fds, &CFileDescriptor::isValid)) {
+        Debug::log(ERR, "core protocol error: method {} for object {} was called with an invalid fd", id, m_id);
+        errd();
+        return 0;
+    }
 
     auto msg = CGenericProtocolMessage(std::move(data), std::move(fds));
 
@@ -271,7 +279,7 @@ void IWireObject::listen(uint32_t id, void* fn) {
     m_listeners.at(id) = fn;
 }
 
-void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, const std::vector<int>& fds) {
+void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std::vector<CFileDescriptor> fds) {
     const auto METHODS = methodsIn();
     if (METHODS.size() <= id) {
         const auto MSG = std::format("invalid method {} for object {}", id, m_id);
@@ -572,7 +580,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, cons
                         otherBuffers.emplace_back(dataPtr);
 
                         for (size_t j = 0; j < arrLen; ++j) {
-                            dataPtr[j] = fds.at(fdNo++);
+                            dataPtr[j] = fds.at(fdNo++).get();
                         }
 
                         break;
@@ -596,12 +604,17 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, cons
             }
             case HW_MESSAGE_MAGIC_TYPE_FD: {
                 buf                = malloc(sizeof(int32_t));
-                *rc<int32_t*>(buf) = fds.at(fdNo++);
+                *rc<int32_t*>(buf) = fds.at(fdNo++).get();
                 break;
             }
         }
         if (buf)
             avalues.emplace_back(buf);
+    }
+
+    // the listener owns them from here
+    for (auto& fd : fds) {
+        fd.take();
     }
 
     auto fptr = reinterpret_cast<void (*)()>(m_listeners.at(id));

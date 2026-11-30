@@ -65,7 +65,7 @@ static SMessageCase makeGenericCase() {
                  HW_MESSAGE_MAGIC_END},
         .parse =
             [](const std::vector<uint8_t>& data, size_t offset) {
-                std::vector<int> fds;
+                std::vector<Hyprutils::OS::CFileDescriptor> fds;
                 return CGenericProtocolMessage(data, fds, offset).m_len;
             },
     };

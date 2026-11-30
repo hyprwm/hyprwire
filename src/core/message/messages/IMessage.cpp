@@ -10,6 +10,7 @@
 #include <hyprwire/core/types/MessageMagic.hpp>
 
 using namespace Hyprwire;
+using namespace Hyprutils::OS;
 
 static std::pair<std::string, size_t> formatPrimitiveType(const std::span<const uint8_t>& s, eMessageMagic type) {
     switch (type) {
@@ -183,7 +184,7 @@ std::string IMessage::readString(const std::vector<uint8_t>& data, size_t offset
     return {BYTES.begin(), BYTES.end()};
 }
 
-const std::vector<int>& IMessage::fds() const {
-    static const std::vector<int> emptyVec;
+const std::vector<CFileDescriptor>& IMessage::fds() const {
+    static const std::vector<CFileDescriptor> emptyVec;
     return emptyVec;
 }

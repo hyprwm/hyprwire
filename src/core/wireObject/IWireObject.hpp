@@ -2,6 +2,7 @@
 
 #include <hyprwire/core/implementation/Object.hpp>
 #include <hyprwire/core/implementation/Types.hpp>
+#include <hyprutils/os/FileDescriptor.hpp>
 #include <span>
 #include <vector>
 #include <cstdint>
@@ -17,7 +18,7 @@ namespace Hyprwire {
 
         virtual uint32_t                    call(uint32_t id, ...);
         virtual void                        listen(uint32_t id, void* fn);
-        virtual void                        called(uint32_t id, const std::span<const uint8_t>& data, const std::vector<int>& fds);
+        virtual void                        called(uint32_t id, const std::span<const uint8_t>& data, std::vector<Hyprutils::OS::CFileDescriptor> fds);
         virtual const std::vector<SMethod>& methodsOut()                 = 0;
         virtual const std::vector<SMethod>& methodsIn()                  = 0;
         virtual void                        errd()                       = 0;
