@@ -12,9 +12,9 @@
 
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <netinet/in.h>
 #include <cstring>
 #include <cerrno>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -25,6 +25,9 @@
 using namespace Hyprwire;
 using namespace Hyprutils::OS;
 using namespace Hyprutils::Utils;
+
+constexpr size_t  LISTEN_BACKLOG      = 100;
+constexpr size_t  MAX_DISPATCH_PASSES = 16;
 
 SP<IServerSocket> IServerSocket::open(const std::string& path) {
     SP<CServerSocket> sock = makeShared<CServerSocket>();
@@ -126,9 +129,10 @@ bool CServerSocket::attempt(const std::string& path) {
     if (bind(m_fd.get(), (sockaddr*)&serverAddress, SUN_LEN(&serverAddress)))
         return false;
 
-    listen(m_fd.get(), 100);
+    listen(m_fd.get(), LISTEN_BACKLOG);
 
-    m_path = path;
+    m_path      = path;
+    m_reserveFd = CFileDescriptor{::open("/dev/null", O_RDONLY | O_CLOEXEC)};
 
     recheckPollFds();
 
@@ -150,10 +154,21 @@ void CServerSocket::addImplementation(SP<IProtocolServerImplementation>&& x) {
 bool CServerSocket::dispatchPending() {
     recheckPollFds();
     Syscalls::poll(m_pollfds.data(), m_pollfds.size(), 0);
-    if (dispatchNewConnections())
-        return dispatchPending();
 
-    return dispatchExistingConnections();
+    // they might have sent something already
+    const bool ACCEPTED = dispatchNewConnections();
+    if (ACCEPTED)
+        Syscalls::poll(m_pollfds.data(), m_pollfds.size(), 0);
+
+    return dispatchExistingConnections() || ACCEPTED;
+}
+
+// whatever is left wakes us up again, so that busy clients can't keep us here
+void CServerSocket::dispatchPasses() {
+    for (size_t i = 0; i < MAX_DISPATCH_PASSES; ++i) {
+        if (!dispatchPending())
+            break;
+    }
 }
 
 bool CServerSocket::dispatchEvents(bool block) {
@@ -165,16 +180,12 @@ bool CServerSocket::dispatchEvents(bool block) {
     clearEventFd();
     clearWakeupFd();
 
-    while (dispatchPending()) {
-        ;
-    }
+    dispatchPasses();
 
     if (block) {
         recheckPollFds();
         Syscalls::poll(m_pollfds.data(), m_pollfds.size(), -1);
-        while (dispatchPending()) {
-            ;
-        }
+        dispatchPasses();
     }
 
     m_pollmtx.unlock();
@@ -309,20 +320,39 @@ bool CServerSocket::dispatchNewConnections() {
     if (!(m_pollfds.at(0).revents & POLLIN))
         return false;
 
-    sockaddr_in clientAddress = {};
-    socklen_t   clientSize    = sizeof(clientAddress);
+    bool accepted = false;
 
-    int         fd = accept4(m_fd.get(), (sockaddr*)&clientAddress, &clientSize, SOCK_CLOEXEC);
-    auto        x  = createClient(fd);
+    for (size_t i = 0; i < LISTEN_BACKLOG; ++i) {
+        const int FD = accept4(m_fd.get(), nullptr, nullptr, SOCK_CLOEXEC);
 
-    if (!x) {
-        Debug::log(ERR, "[{} @ {:.3f}] Failed to create a new client", fd, steadyMillis());
-        return false;
+        if (FD < 0 && (errno == EMFILE || errno == ENFILE)) {
+            Debug::log(ERR, "[- @ {:.3f}] Rejecting a new client: {}", steadyMillis(), strerror(errno));
+            rejectConnection();
+            continue;
+        }
+
+        if (FD < 0)
+            break;
+
+        if (!createClient(FD)) {
+            Debug::log(ERR, "[{} @ {:.3f}] Failed to create a new client", FD, steadyMillis());
+            continue;
+        }
+
+        accepted = true;
     }
 
-    recheckPollFds();
+    if (accepted)
+        recheckPollFds();
 
-    return true;
+    return accepted;
+}
+
+// with no fds left to accept it, it would keep waking us up
+void CServerSocket::rejectConnection() {
+    m_reserveFd.reset();
+    CFileDescriptor{accept4(m_fd.get(), nullptr, nullptr, SOCK_CLOEXEC)}.reset();
+    m_reserveFd = CFileDescriptor{::open("/dev/null", O_RDONLY | O_CLOEXEC)};
 }
 
 bool CServerSocket::dispatchExistingConnections() {
