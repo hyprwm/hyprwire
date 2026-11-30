@@ -251,7 +251,7 @@ void CClientSocket::sendMessage(const IMessage& message) {
 
         int* data = rc<int*>(CMSG_DATA(cmsg));
         for (size_t i = 0; i < FDS.size(); ++i) {
-            data[i] = FDS.at(i);
+            data[i] = FDS.at(i).get();
         }
     }
 
@@ -426,7 +426,7 @@ void CClientSocket::waitForObject(SP<IWireObject> x) {
     m_waitingOnObject.reset();
 }
 
-void CClientSocket::onGeneric(const CGenericProtocolMessage& msg) {
+void CClientSocket::onGeneric(CGenericProtocolMessage& msg) {
     SP<CClientObject> object;
 
     for (const auto& o : m_objects) {
@@ -442,7 +442,7 @@ void CClientSocket::onGeneric(const CGenericProtocolMessage& msg) {
         return;
     }
 
-    object->called(msg.m_method, msg.m_dataSpan, msg.m_fds);
+    object->called(msg.m_method, msg.m_dataSpan, std::move(msg.m_fds));
 }
 
 void CClientSocket::destroyObject(uint32_t id) {

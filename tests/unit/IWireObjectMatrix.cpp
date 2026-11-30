@@ -15,7 +15,10 @@
 #include <type_traits>
 #include <vector>
 
+#include <fcntl.h>
+
 using namespace Hyprwire;
+using namespace Hyprutils::OS;
 
 namespace {
 
@@ -54,7 +57,7 @@ namespace {
 
         void sendMessage(const IMessage& msg) override {
             m_lastSentData = msg.m_data;
-            m_lastSentFds  = msg.fds();
+            m_lastSentFds  = msg.fds().size();
         }
 
         bool server() override {
@@ -82,7 +85,7 @@ namespace {
         std::string          m_lastErrorMsg;
 
         std::vector<uint8_t> m_lastSentData;
-        std::vector<int>     m_lastSentFds;
+        size_t               m_lastSentFds = 0;
 
         std::vector<SMethod> m_methodsOut;
         std::vector<SMethod> m_methodsIn;
@@ -113,6 +116,18 @@ namespace {
         auto* state = static_cast<SStringListenerState*>(object->getData());
         ++state->calls;
         state->values = {value};
+    }
+
+    int  g_receivedFd = -1;
+
+    void onFd(IObject*, int fd) {
+        g_receivedFd = fd;
+    }
+
+    std::vector<CFileDescriptor> takeFd(CFileDescriptor& fd) {
+        std::vector<CFileDescriptor> fds;
+        fds.emplace_back(std::move(fd));
+        return fds;
     }
 
     void onStringArray(IObject* object, const char** values, uint32_t count) {
@@ -297,6 +312,46 @@ TEST(IWireObjectMatrix, CalledRejectsOversizedArrayPayload) {
     obj->called(0, std::span<const uint8_t>{data.data(), data.size()}, {});
 
     EXPECT_NE(obj->m_lastErrorMsg.find("max array size"), std::string::npos);
+}
+
+TEST(IWireObjectMatrix, CallRejectsInvalidFds) {
+    auto obj          = makeObject();
+    obj->m_id         = 13;
+    obj->m_methodsOut = {
+        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_FD}, .returnsType = "", .since = 0},
+    };
+
+    EXPECT_EQ(obj->call(0, -1), 0u);
+    EXPECT_TRUE(obj->m_errd);
+    EXPECT_TRUE(obj->m_lastSentData.empty());
+}
+
+TEST(IWireObjectMatrix, CalledClosesFdsUnlessAListenerTakesThem) {
+    const std::vector<uint8_t> GOOD = {HW_MESSAGE_MAGIC_TYPE_FD, HW_MESSAGE_MAGIC_END};
+    const std::vector<uint8_t> BAD  = {HW_MESSAGE_MAGIC_TYPE_FD, HW_MESSAGE_MAGIC_TYPE_FD, HW_MESSAGE_MAGIC_END};
+
+    for (const bool withListener : {false, true}) {
+        for (const auto& data : {GOOD, BAD}) {
+            SCOPED_TRACE(::testing::Message() << "listener=" << withListener << " data=" << ::testing::PrintToString(data));
+            const bool TAKEN = withListener && data == GOOD;
+            auto       obj   = makeObject();
+            obj->m_methodsIn = {
+                SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_FD}, .returnsType = "", .since = 0},
+            };
+            if (withListener)
+                obj->listen(0, fnToVoid(&onFd));
+
+            CFileDescriptor fd{open("/dev/null", O_RDONLY | O_CLOEXEC)};
+            const int       NUMBER = fd.get();
+            g_receivedFd           = -1;
+            obj->called(0, data, takeFd(fd));
+
+            EXPECT_EQ(g_receivedFd, TAKEN ? NUMBER : -1);
+            EXPECT_EQ(fcntl(NUMBER, F_GETFD) != -1, TAKEN);
+
+            const CFileDescriptor TAKEN_FD{g_receivedFd};
+        }
+    }
 }
 
 TEST(IWireObjectMatrix, CalledRejectsObjectIdMagicType) {

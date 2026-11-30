@@ -80,6 +80,5 @@ TEST(CloseOnExec, ReceivedDescriptorsAreNotInherited) {
     const auto RECEIVED = parseFromFd(ours);
     ASSERT_EQ(RECEIVED.fds.size(), 1u);
 
-    const CFileDescriptor owned{RECEIVED.fds.front()};
-    EXPECT_TRUE(closesOnExec(owned.get()));
+    EXPECT_TRUE(closesOnExec(RECEIVED.fds.front().get()));
 }
