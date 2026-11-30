@@ -26,46 +26,49 @@
 using namespace Hyprwire;
 
 eMessageParsingResult CMessageParser::handleMessage(SSocketRawParsedMessage& data, SP<CServerClient> client) {
-    size_t needle = 0;
-    while (needle < data.data.size() && !client->m_error) {
-        auto ret = parseSingleMessage(data, needle, client);
-        if (ret == 0)
-            return MESSAGE_PARSED_ERROR;
-
-        needle += ret;
-    }
-
-    if (!data.fds.empty())
-        return MESSAGE_PARSED_STRAY_FDS;
-
-    TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -- handleMessage: Finished read", client->m_fd.get(), steadyMillis()));
-
-    return MESSAGE_PARSED_OK;
+    return handleMessages(data, client);
 }
 
 eMessageParsingResult CMessageParser::handleMessage(SSocketRawParsedMessage& data, SP<CClientSocket> client) {
-    size_t needle = 0;
-    while (needle < data.data.size() && !client->m_error) {
-        auto ret = parseSingleMessage(data, needle, client);
-        if (ret == 0)
-            return MESSAGE_PARSED_ERROR;
+    return handleMessages(data, client);
+}
 
-        needle += ret;
+template <typename T>
+eMessageParsingResult CMessageParser::handleMessages(SSocketRawParsedMessage& data, const SP<T>& client) {
+    client->m_incoming.append(std::move(data));
+
+    while (!client->m_error) {
+        // taken out of the buffer, as handling it might dispatch again
+        SSocketRawParsedMessage message;
+
+        const auto              RET = client->m_incoming.next(message);
+        if (RET == MESSAGE_PARSED_INCOMPLETE)
+            break;
+
+        if (RET != MESSAGE_PARSED_OK) {
+            Debug::log(ERR, "fd {} core protocol error: malformed message recvd", client->m_fd.get());
+            client->m_error = true;
+            return MESSAGE_PARSED_ERROR;
+        }
+
+        if (parseSingleMessage(message, client) != message.data.size())
+            return MESSAGE_PARSED_ERROR;
     }
 
-    if (!data.fds.empty())
+    if (client->m_incoming.hasStrayFds())
         return MESSAGE_PARSED_STRAY_FDS;
 
     TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -- handleMessage: Finished read", client->m_fd.get(), steadyMillis()));
+
     return MESSAGE_PARSED_OK;
 }
 
-size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t off, SP<CServerClient> client) {
+size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CServerClient> client) {
     auto& data = raw.data;
 
-    switch (sc<eMessageType>(data.at(off))) {
+    switch (sc<eMessageType>(data.at(0))) {
         case HW_MESSAGE_TYPE_SUP: {
-            auto msg = CHelloMessage(data, off);
+            auto msg = CHelloMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "client at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_SUP)", client->m_fd.get());
                 return 0;
@@ -81,7 +84,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return 0;
         }
         case HW_MESSAGE_TYPE_HANDSHAKE_ACK: {
-            auto msg = CHandshakeAckMessage(data, off);
+            auto msg = CHandshakeAckMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "client at fd {} core protocol error: malformed message recvd (HW_MESSAGE_HANDSHAKE_ACK)", client->m_fd.get());
                 return 0;
@@ -110,7 +113,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return 0;
         }
         case HW_MESSAGE_TYPE_BIND_PROTOCOL: {
-            auto msg = CBindProtocolMessage(data, off);
+            auto msg = CBindProtocolMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "client at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_BIND_PROTOCOL)", client->m_fd.get());
                 return 0;
@@ -128,7 +131,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return 0;
         }
         case HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE: {
-            auto msg = CGenericProtocolMessage(data, raw.fds, off);
+            auto msg = CGenericProtocolMessage(data, raw.fds, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE)", client->m_fd.get());
                 return 0;
@@ -146,7 +149,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return 0;
         }
         case HW_MESSAGE_TYPE_ROUNDTRIP_REQUEST: {
-            auto msg = CRoundtripRequestMessage(data, off);
+            auto msg = CRoundtripRequestMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "client at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_ROUNDTRIP_REQUEST)", client->m_fd.get());
                 return 0;
@@ -172,17 +175,17 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
     return 0;
 }
 
-size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t off, SP<CClientSocket> client) {
+size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CClientSocket> client) {
     auto& data = raw.data;
 
-    switch (sc<eMessageType>(data.at(off))) {
+    switch (sc<eMessageType>(data.at(0))) {
         case HW_MESSAGE_TYPE_SUP: {
             client->m_error = true;
             Debug::log(ERR, "server at fd {} core protocol error: invalid message recvd (HW_MESSAGE_TYPE_SUP)", client->m_fd.get());
             return 0;
         }
         case HW_MESSAGE_TYPE_HANDSHAKE_BEGIN: {
-            auto msg = CHandshakeBeginMessage(data, off);
+            auto msg = CHandshakeBeginMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_HANDSHAKE_BEGIN)", client->m_fd.get());
                 return 0;
@@ -206,7 +209,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return 0;
         }
         case HW_MESSAGE_TYPE_HANDSHAKE_PROTOCOLS: {
-            auto msg = CHandshakeProtocolsMessage(data, off);
+            auto msg = CHandshakeProtocolsMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_HANDSHAKE_PROTOCOLS)", client->m_fd.get());
                 return 0;
@@ -224,7 +227,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return 0;
         }
         case HW_MESSAGE_TYPE_NEW_OBJECT: {
-            auto msg = CNewObjectMessage(data, off);
+            auto msg = CNewObjectMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_NEW_OBJECT)", client->m_fd.get());
                 return 0;
@@ -237,7 +240,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return msg.m_len;
         }
         case HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE: {
-            auto msg = CGenericProtocolMessage(data, raw.fds, off);
+            auto msg = CGenericProtocolMessage(data, raw.fds, 0);
 
             if (!msg.m_len) {
                 Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE)", client->m_fd.get());
@@ -251,7 +254,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return msg.m_len;
         }
         case HW_MESSAGE_TYPE_FATAL_PROTOCOL_ERROR: {
-            auto msg = CFatalErrorMessage(data, off);
+            auto msg = CFatalErrorMessage(data, 0);
             if (!msg.m_len) {
                 client->m_error = true;
                 Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_FATAL_PROTOCOL_ERROR)", client->m_fd.get());
@@ -268,7 +271,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
             return 0;
         }
         case HW_MESSAGE_TYPE_ROUNDTRIP_DONE: {
-            auto msg = CRoundtripDoneMessage(data, off);
+            auto msg = CRoundtripDoneMessage(data, 0);
             if (!msg.m_len) {
                 Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_ROUNDTRIP_DONE)", client->m_fd.get());
                 return 0;

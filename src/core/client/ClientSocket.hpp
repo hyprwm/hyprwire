@@ -3,6 +3,7 @@
 #include <hyprwire/core/ClientSocket.hpp>
 #include <hyprutils/os/FileDescriptor.hpp>
 #include "../../helpers/Memory.hpp"
+#include "../message/MessageBuffer.hpp"
 #include "../socket/SocketHelpers.hpp"
 #include "../wireObject/IWireObject.hpp"
 
@@ -57,6 +58,8 @@ namespace Hyprwire {
         std::vector<pollfd>                            m_pollfds;
         std::vector<SP<CClientObject>>                 m_objects;
 
+        CMessageBuffer                                 m_incoming;
+
         // this is used when waiting on an object
         WP<IWireObject>                      m_waitingOnObject;
         std::vector<CGenericProtocolMessage> m_pendingOutgoing;
@@ -74,6 +77,7 @@ namespace Hyprwire {
         uint32_t                              m_lastSentRoundtripSeq = 0;
 
       private:
+        bool                                                           receive(bool hungUp);
         SP<CClientObject>                                              beginBindProtocol(const SP<IProtocolSpec>& spec, uint32_t version);
 
         std::unordered_map<uint32_t, std::function<void(SP<IObject>)>> m_pendingBinds;

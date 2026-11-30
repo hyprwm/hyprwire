@@ -4,6 +4,7 @@
 #include <hyprwire/core/ServerSocket.hpp>
 #include <cstdint>
 #include <vector>
+#include "../message/MessageBuffer.hpp"
 #include "../../helpers/Memory.hpp"
 
 namespace Hyprwire {
@@ -39,6 +40,8 @@ namespace Hyprwire {
         bool                                    m_error = false;
 
         uint32_t                                m_scheduledRoundtripSeq = 0;
+
+        CMessageBuffer                          m_incoming;
 
         std::vector<SP<CServerObject>>          m_objects;
 

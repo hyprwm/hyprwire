@@ -5,6 +5,7 @@
 #include "../message/messages/NewObject.hpp"
 #include "../message/messages/GenericProtocolMessage.hpp"
 #include "../message/messages/FatalProtocolError.hpp"
+#include "../../helpers/Defines.hpp"
 #include "../../helpers/Log.hpp"
 #include "../../helpers/Syscalls.hpp"
 #include "../../Macros.hpp"
@@ -109,6 +110,13 @@ void CServerClient::readPeerCredentials() {
 
 void CServerClient::sendMessage(const IMessage& message) {
     TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> {}", m_fd.get(), steadyMillis(), message.parseData()));
+
+    if (message.m_data.size() > HYPRWIRE_MAX_MESSAGE_LENGTH) {
+        Debug::log(ERR, "[{} @ {:.3f}] Error: refusing to send a message of {} bytes, max is {}", m_fd.get(), steadyMillis(), message.m_data.size(), HYPRWIRE_MAX_MESSAGE_LENGTH);
+        m_error = true;
+        return;
+    }
+
     // NOLINTNEXTLINE
     msghdr      msg = {0}; // NOLINTNEXTLINE
     iovec       io  = {0};

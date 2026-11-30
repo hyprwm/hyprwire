@@ -330,8 +330,10 @@ bool CServerSocket::dispatchExistingConnections() {
     }
 
     for (const auto& [client, events] : ready) {
-        if (!client->m_error && (events & POLLIN))
-            dispatchClient(client);
+        // a peer that hung up won't send anything new, so take all that's left
+        while (!client->m_error && (events & POLLIN) && dispatchClient(client) && (events & POLLHUP)) {
+            ;
+        }
 
         if (events & (POLLHUP | POLLERR | POLLNVAL))
             client->m_error = true;
@@ -357,18 +359,19 @@ bool CServerSocket::dispatchExistingConnections() {
     return !ready.empty();
 }
 
-void CServerSocket::dispatchClient(SP<CServerClient> client) {
+// returns whether it might have more to say
+bool CServerSocket::dispatchClient(SP<CServerClient> client) {
     auto data = parseFromFd(client->m_fd);
 
     if (data.bad) {
         client->sendMessage(CFatalErrorMessage(nullptr, -1, "fatal: invalid message on wire"));
         client->m_error = true;
-        return;
+        return false;
     }
 
     if (data.data.empty()) {
-        client->m_error = true;
-        return;
+        client->m_error = client->m_error || data.closed;
+        return false;
     }
 
     const auto RET = g_messageParser->handleMessage(data, client);
@@ -376,13 +379,15 @@ void CServerSocket::dispatchClient(SP<CServerClient> client) {
     if (RET != MESSAGE_PARSED_OK) {
         client->sendMessage(CFatalErrorMessage(nullptr, -1, "fatal: failed to handle message on wire"));
         client->m_error = true;
-        return;
+        return false;
     }
 
     if (client->m_scheduledRoundtripSeq > 0) {
         client->sendMessage(CRoundtripDoneMessage{client->m_scheduledRoundtripSeq});
         client->m_scheduledRoundtripSeq = 0;
     }
+
+    return !client->m_error;
 }
 
 int CServerSocket::extractLoopFD() {
