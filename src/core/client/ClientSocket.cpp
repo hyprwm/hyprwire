@@ -459,7 +459,10 @@ void CClientSocket::destroyObject(uint32_t id) {
 }
 
 void CClientSocket::collectOrphanedObjects() {
-    std::erase_if(m_objects, [this](const auto& obj) {
+    // destroyed last, as that might run user code that modifies m_objects
+    std::vector<SP<CClientObject>> orphaned;
+
+    std::erase_if(m_objects, [this, &orphaned](const auto& obj) {
         if (!obj)
             return true;
 
@@ -468,8 +471,10 @@ void CClientSocket::collectOrphanedObjects() {
 
         const bool SHOULD_REMOVE = obj.strongRef() <= 1;
 
-        if (SHOULD_REMOVE)
+        if (SHOULD_REMOVE) {
             TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Cleaning up orphaned object {}", m_fd.get(), steadyMillis(), obj->m_id));
+            orphaned.emplace_back(obj);
+        }
 
         return SHOULD_REMOVE;
     });
