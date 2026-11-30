@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hyprutils/memory/SharedPtr.hpp>
+#include <hyprutils/os/FileDescriptor.hpp>
 #include <functional>
 #include <optional>
 #include <string_view>
@@ -45,6 +46,15 @@ namespace Hyprwire {
             a handler on an already disconnected client calls it immediately.
         */
         virtual void setDisconnectHandler(std::function<void()>&& fn) = 0;
+
+        /*
+            Open a pidfd of the process that the peer credentials were captured from.
+            Invalid if that's not possible, e.g. because the process or the connection
+            is already gone.
+            PIDs get reused, so anything looked up by PID only belongs to the peer if
+            this is valid and doesn't poll as readable (exited) after the lookup.
+        */
+        virtual Hyprutils::OS::CFileDescriptor openPeerPidFD() const = 0;
 
       protected:
         IServerClient() = default;

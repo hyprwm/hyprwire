@@ -26,6 +26,7 @@
 #endif
 
 using namespace Hyprwire;
+using namespace Hyprutils::OS;
 
 CServerClient::CServerClient(int fd) : m_fd(fd) {
     m_fd.setFlags(FD_CLOEXEC);
@@ -301,6 +302,21 @@ int CServerClient::getPID() {
 
 std::optional<SPeerCredentials> CServerClient::getPeerCredentials() const {
     return m_peerCredentials;
+}
+
+CFileDescriptor CServerClient::openPeerPidFD() const {
+    int fd = -1;
+
+#if defined(SO_PEERPIDFD)
+    socklen_t len = sizeof(fd);
+
+    if (getsockopt(m_fd.get(), SOL_SOCKET, SO_PEERPIDFD, &fd, &len) == -1) {
+        TRACE(Debug::log(TRACE, "[{}] failed to get a peer pidfd: {}", m_fd.get(), strerror(errno)));
+        return {};
+    }
+#endif
+
+    return CFileDescriptor{fd};
 }
 
 void CServerClient::setProtocolFilter(std::function<bool(std::string_view)>&& fn) {

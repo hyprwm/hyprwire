@@ -26,6 +26,7 @@ namespace Hyprwire {
         virtual std::optional<SPeerCredentials> getPeerCredentials() const override;
         virtual void                            setProtocolFilter(std::function<bool(std::string_view)>&& fn) override;
         virtual void                            setDisconnectHandler(std::function<void()>&& fn) override;
+        virtual Hyprutils::OS::CFileDescriptor  openPeerPidFD() const override;
 
         void                                    disconnect();
         void                                    sendMessage(const IMessage& message);
