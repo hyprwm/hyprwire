@@ -48,15 +48,12 @@ SP<IServerSocket> IServerSocket::open() {
 
 CServerSocket::CServerSocket() {
     int pipes[2];
-    if (pipe(pipes) < 0)
+    if (pipe2(pipes, O_CLOEXEC) < 0)
         Debug::log(ERR, "[- @ {:.3f}] Open wakeup pipes: {}", steadyMillis(), strerror(errno));
 
     else {
         m_wakeupFd      = CFileDescriptor{pipes[0]};
         m_wakeupWriteFd = CFileDescriptor{pipes[1]};
-
-        m_wakeupWriteFd.setFlags(O_CLOEXEC);
-        m_wakeupFd.setFlags(O_CLOEXEC);
     }
 }
 
@@ -91,7 +88,7 @@ bool CServerSocket::attempt(const std::string& path) {
             return false;
 
         // check if the socket is alive, if so, fuck off.
-        m_fd                      = CFileDescriptor{socket(AF_UNIX, SOCK_STREAM, 0)};
+        m_fd                      = CFileDescriptor{socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)};
         sockaddr_un serverAddress = {.sun_family = AF_UNIX};
 
         if (path.size() >= 108)
@@ -118,7 +115,7 @@ bool CServerSocket::attempt(const std::string& path) {
             return false; // no perms?
     }
 
-    m_fd                      = CFileDescriptor{socket(AF_UNIX, SOCK_STREAM, 0)};
+    m_fd                      = CFileDescriptor{socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)};
     sockaddr_un serverAddress = {.sun_family = AF_UNIX};
 
     if (path.size() >= 108)
@@ -131,7 +128,6 @@ bool CServerSocket::attempt(const std::string& path) {
 
     listen(m_fd.get(), 100);
 
-    m_fd.setFlags(O_NONBLOCK | O_CLOEXEC);
     m_path = path;
 
     recheckPollFds();
@@ -303,7 +299,7 @@ bool CServerSocket::dispatchNewConnections() {
     sockaddr_in clientAddress = {};
     socklen_t   clientSize    = sizeof(clientAddress);
 
-    int         fd = accept(m_fd.get(), (sockaddr*)&clientAddress, &clientSize);
+    int         fd = accept4(m_fd.get(), (sockaddr*)&clientAddress, &clientSize, SOCK_CLOEXEC);
     auto        x  = createClient(fd);
 
     if (!x) {
@@ -392,7 +388,7 @@ void CServerSocket::dispatchClient(SP<CServerClient> client) {
 int CServerSocket::extractLoopFD() {
     if (!m_exportFd.isValid()) {
         int pipes[2];
-        if (pipe(pipes) < 0) {
+        if (pipe2(pipes, O_CLOEXEC) < 0) {
             Debug::log(ERR, "[- @ {:.3f}] Failed to export pipes for poll thread: {}", steadyMillis(), strerror(errno));
             return -1;
         }
@@ -400,19 +396,13 @@ int CServerSocket::extractLoopFD() {
         m_exportFd      = CFileDescriptor{pipes[0]};
         m_exportWriteFd = CFileDescriptor{pipes[1]};
 
-        m_exportFd.setFlags(O_CLOEXEC);
-        m_exportWriteFd.setFlags(O_CLOEXEC);
-
-        if (pipe(pipes) < 0) {
+        if (pipe2(pipes, O_CLOEXEC) < 0) {
             Debug::log(ERR, "[- @ {:.3f}] Failed to exit pipes for poll thread: {}", steadyMillis(), strerror(errno));
             return -1;
         }
 
         m_exitFd      = CFileDescriptor{pipes[0]};
         m_exitWriteFd = CFileDescriptor{pipes[1]};
-
-        m_exitFd.setFlags(O_CLOEXEC);
-        m_exitWriteFd.setFlags(O_CLOEXEC);
 
         m_threadCanPoll = true;
 

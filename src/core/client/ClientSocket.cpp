@@ -61,7 +61,7 @@ CClientSocket::~CClientSocket() {
 }
 
 bool CClientSocket::attempt(const std::string& path) {
-    m_fd                          = CFileDescriptor{socket(AF_UNIX, SOCK_STREAM, 0)};
+    m_fd                          = CFileDescriptor{socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)};
     sockaddr_un     serverAddress = {.sun_family = AF_UNIX};
 
     std::error_code ec;
@@ -78,8 +78,6 @@ bool CClientSocket::attempt(const std::string& path) {
         return false;
     }
 
-    m_fd.setFlags(O_NONBLOCK | O_CLOEXEC);
-
     m_pollfds = {pollfd{
         .fd     = m_fd.get(),
         .events = POLLIN,
@@ -94,7 +92,7 @@ bool CClientSocket::attempt(const std::string& path) {
 bool CClientSocket::attemptFromFd(const int fd) {
     m_fd = CFileDescriptor{fd};
 
-    m_fd.setFlags(O_NONBLOCK | O_CLOEXEC);
+    m_fd.setFlags(FD_CLOEXEC);
 
     m_pollfds = {pollfd{
         .fd     = m_fd.get(),
