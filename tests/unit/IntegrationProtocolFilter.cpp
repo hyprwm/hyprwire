@@ -293,3 +293,32 @@ TEST(IntegrationProtocolFilter, AcceptedPathClientsUseNewClientFilter) {
     EXPECT_NE(client->getSpec(std::string{ALLOWED_PROTOCOL}), nullptr);
     EXPECT_EQ(client->getSpec(std::string{BLOCKED_PROTOCOL}), nullptr);
 }
+
+TEST(IntegrationProtocolFilter, LateFiltersStillPreventBinding) {
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds), 0);
+
+    auto server = IServerSocket::open();
+    CProtocolFilterHarness::addFilterImplementations(server);
+
+    auto serverClient = server->addClient(fds[0]);
+    auto client       = IClientSocket::open(fds[1]);
+
+    for (size_t i = 0; i < 4 && !client->isHandshakeDone(); ++i) {
+        server->dispatchEvents(false);
+        client->dispatchEvents(false);
+    }
+
+    ASSERT_NE(client->getSpec(std::string{BLOCKED_PROTOCOL}), nullptr);
+    serverClient->setProtocolFilter([](std::string_view name) { return name == ALLOWED_PROTOCOL; });
+
+    const auto TRY_BIND = [&](std::string_view protocol) {
+        const CBindProtocolMessage MSG(std::string{protocol}, 100, 1);
+        EXPECT_EQ(write(fds[1], MSG.m_data.data(), MSG.m_data.size()), static_cast<ssize_t>(MSG.m_data.size()));
+        server->dispatchEvents(false);
+        return client->dispatchEvents(false);
+    };
+
+    EXPECT_TRUE(TRY_BIND(ALLOWED_PROTOCOL));
+    EXPECT_FALSE(TRY_BIND(BLOCKED_PROTOCOL));
+}

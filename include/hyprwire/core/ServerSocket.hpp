@@ -34,7 +34,8 @@ namespace Hyprwire {
         /*
             Set a protocol filter. If the function returns false,
             the protocol will not be exposed in the handshake, and will not 
-            be bindable.
+            be bindable. Once the handshake has begun, this can only take protocols
+            away. Objects that are already bound are not affected.
         */
         virtual void setProtocolFilter(std::function<bool(std::string_view)>&& fn) = 0;
 

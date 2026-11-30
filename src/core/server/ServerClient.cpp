@@ -321,6 +321,10 @@ CFileDescriptor CServerClient::openPeerPidFD() const {
 
 void CServerClient::setProtocolFilter(std::function<bool(std::string_view)>&& fn) {
     m_protocolFilter = std::move(fn);
+
+    // too late to hide these, but they can't be bound anymore
+    if (m_protocolFilter)
+        std::erase_if(m_exposedProtocols, [this](const auto& name) { return !m_protocolFilter(name); });
 }
 
 void CServerClient::setDisconnectHandler(std::function<void()>&& fn) {
