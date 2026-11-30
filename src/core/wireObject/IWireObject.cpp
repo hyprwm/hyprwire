@@ -286,6 +286,12 @@ void IWireObject::rejectCall(const std::string& reason) {
 }
 
 void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std::vector<CFileDescriptor> fds) {
+    // requests might still be in flight when the server destroys an object
+    if (m_destroyed && server()) {
+        TRACE(Debug::log(TRACE, "bad: ignoring method {} called on destroyed object {}", id, m_id));
+        return;
+    }
+
     const auto METHODS = methodsIn();
     if (METHODS.size() <= id) {
         rejectCall(std::format("invalid method {} for object {}", id, m_id));

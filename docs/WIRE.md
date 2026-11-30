@@ -273,6 +273,9 @@ If a method is a destructor in the XML, calling the method must destroy the obje
 any subsequent calls to the ID must raise a protocol error, unless the ID has already been reassigned to a new
 object. There is no acknowledgement. Destructors can go in either direction.
 
+If the server is the one to call a destructor, the client might have already sent more calls to that object.
+The server must ignore those, instead of raising a protocol error.
+
 When a client disconnects, all of its objects are destroyed.
 
 ### File descriptors
