@@ -150,6 +150,25 @@ TEST_F(CProtocolErrorsTest, ReturnedObjectsInheritTheVersion) {
     EXPECT_EQ(child->m_version, 3u);
 }
 
+TEST_F(CProtocolErrorsTest, ServerIgnoresCallsToObjectsItDestroyed) {
+    auto server = IServerSocket::open();
+    auto client = reinterpretPointerCast<CServerClient>(server->addClient(m_ours.take()));
+    auto object = makeObject<CServerObject>(7);
+    object->listen(0, rc<void*>(onUint));
+    object->m_client = client;
+    client->m_objects.emplace_back(object);
+    g_calls = 0;
+
+    object->call(1);
+
+    // even if they're invalid
+    sendCall(7, 0, {HW_MESSAGE_MAGIC_TYPE_UINT, 1, 0, 0, 0, HW_MESSAGE_MAGIC_END});
+    sendCall(7, 99, {HW_MESSAGE_MAGIC_END});
+    server->dispatchEvents(false);
+    EXPECT_EQ(g_calls, 0);
+    EXPECT_FALSE(client->m_error);
+}
+
 TEST_F(CProtocolErrorsTest, ErrorOnAnObjectOfAGoneClientIsHarmless) {
     auto object = makeObject<CServerObject>(7);
 
