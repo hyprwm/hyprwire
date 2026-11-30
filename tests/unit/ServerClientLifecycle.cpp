@@ -115,7 +115,7 @@ TEST_F(CServerClientLifecycleTest, WireObjectsAreTornDownBeforeNotification) {
     auto client    = reinterpretPointerCast<CServerClient>(m_client);
     auto object    = makeShared<CServerObject>(client);
     object->m_self = object;
-    client->m_objects.emplace_back(object);
+    client->m_objects.emplace(1, object);
     object->setOnDestroy([this] {
         m_events.emplace_back("object");
         EXPECT_FALSE(m_server->removeClient(m_serverFD));
@@ -169,7 +169,7 @@ TEST_F(CServerClientLifecycleTest, HandlerRegisteredDuringTeardownWaitsForObject
     auto client       = reinterpretPointerCast<CServerClient>(m_client);
     auto first        = makeShared<CServerObject>(client);
     auto second       = makeShared<CServerObject>(client);
-    client->m_objects = {first, second};
+    client->m_objects = {{1, first}, {2, second}};
     first->setOnDestroy([&] {
         client->disconnect();
         client->setDisconnectHandler([this] { m_events.emplace_back("replacement"); });
