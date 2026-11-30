@@ -5,7 +5,6 @@
 
 #include <cstring>
 #include <stdexcept>
-#include <string_view>
 #include <hyprwire/core/types/MessageMagic.hpp>
 
 using namespace Hyprwire;
@@ -20,7 +19,7 @@ CBindProtocolMessage::CBindProtocolMessage(const std::vector<uint8_t>& data, siz
         if (data.at(offset + 1) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        std::memcpy(&m_seq, &data.at(offset + 2), sizeof(m_seq));
+        m_seq = readUint(data, offset + 2);
 
         if (data.at(offset + 6) != HW_MESSAGE_MAGIC_TYPE_VARCHAR)
             return;
@@ -31,14 +30,14 @@ CBindProtocolMessage::CBindProtocolMessage(const std::vector<uint8_t>& data, siz
 
         needle += varIntLen;
 
-        m_protocol = std::string_view{rc<const char*>(&data.at(offset + needle)), strLen};
+        m_protocol = readString(data, offset + needle, strLen);
 
         needle += strLen;
 
         if (data.at(offset + needle) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        std::memcpy(&m_version, &data.at(offset + needle + 1), sizeof(m_version));
+        m_version = readUint(data, offset + needle + 1);
 
         if (!m_version)
             return;

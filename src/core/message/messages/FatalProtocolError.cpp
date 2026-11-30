@@ -21,12 +21,12 @@ CFatalErrorMessage::CFatalErrorMessage(const std::vector<uint8_t>& data, size_t 
         if (data.at(offset + 1) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        std::memcpy(&m_objectId, &data.at(offset + 2), sizeof(m_objectId));
+        m_objectId = readUint(data, offset + 2);
 
         if (data.at(offset + 6) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        std::memcpy(&m_errorId, &data.at(offset + 7), sizeof(m_errorId));
+        m_errorId = readUint(data, offset + 7);
 
         if (data.at(offset + 11) != HW_MESSAGE_MAGIC_TYPE_VARCHAR)
             return;
@@ -37,7 +37,7 @@ CFatalErrorMessage::CFatalErrorMessage(const std::vector<uint8_t>& data, size_t 
 
         needle += strLenLen;
 
-        m_errorMsg = std::string{rc<const char*>(data.data() + offset + needle), strLen};
+        m_errorMsg = readString(data, offset + needle, strLen);
 
         needle += strLen;
 

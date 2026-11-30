@@ -19,15 +19,12 @@ CNewObjectMessage::CNewObjectMessage(const std::vector<uint8_t>& data, size_t of
         if (data.at(offset + 1) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        if ((data.size() - offset - 2) < sizeof(m_seq))
-            return;
-
-        std::memcpy(&m_id, &data.at(offset + 2), sizeof(m_id));
+        m_id = readUint(data, offset + 2);
 
         if (data.at(offset + 6) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        std::memcpy(&m_seq, &data.at(offset + 7), sizeof(m_seq));
+        m_seq = readUint(data, offset + 7);
 
         if (data.at(offset + 11) != HW_MESSAGE_MAGIC_END)
             return;

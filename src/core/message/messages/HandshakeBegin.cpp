@@ -3,7 +3,6 @@
 #include "../MessageParser.hpp"
 #include "../../../helpers/Env.hpp"
 
-#include <cstring>
 #include <stdexcept>
 #include <hyprwire/core/types/MessageMagic.hpp>
 
@@ -35,7 +34,7 @@ CHandshakeBeginMessage::CHandshakeBeginMessage(const std::vector<uint8_t>& data,
         m_versionsSupported.resize(nVers);
 
         for (size_t i = 0; i < nVers; ++i) {
-            std::memcpy(&m_versionsSupported[i], &data.at(offset + needle + (i * sizeof(uint32_t))), sizeof(m_versionsSupported[0]));
+            m_versionsSupported[i] = readUint(data, offset + needle + (i * sizeof(uint32_t)));
         }
 
         needle += (nVers * sizeof(uint32_t));

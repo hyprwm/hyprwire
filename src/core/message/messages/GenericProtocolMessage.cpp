@@ -21,12 +21,12 @@ CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& dat
         if (data.at(offset + 1) != HW_MESSAGE_MAGIC_TYPE_OBJECT)
             return;
 
-        std::memcpy(&m_object, &data.at(offset + 2), sizeof(m_object));
+        m_object = readUint(data, offset + 2);
 
         if (data.at(offset + 6) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        std::memcpy(&m_method, &data.at(offset + 7), sizeof(m_method));
+        m_method = readUint(data, offset + 7);
 
         size_t i = 11;
         while (data.at(offset + i) != HW_MESSAGE_MAGIC_END) {

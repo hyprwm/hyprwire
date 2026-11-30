@@ -20,10 +20,7 @@ CRoundtripDoneMessage::CRoundtripDoneMessage(const std::vector<uint8_t>& data, s
         if (data.at(offset + 1) != HW_MESSAGE_MAGIC_TYPE_UINT)
             return;
 
-        if ((data.size() - offset - 2) < sizeof(m_seq))
-            return;
-
-        std::memcpy(&m_seq, &data.at(offset + 2), sizeof(m_seq));
+        m_seq = readUint(data, offset + 2);
 
         if (data.at(offset + 6) != HW_MESSAGE_MAGIC_END)
             return;
