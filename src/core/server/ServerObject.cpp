@@ -62,8 +62,7 @@ SP<IServerSocket> CServerObject::serverSock() {
 }
 
 void CServerObject::error(uint32_t id, const std::string_view& message) {
-    CFatalErrorMessage msg(m_self.lock(), id, message);
-    m_client->sendMessage(msg);
+    sendMessage(CFatalErrorMessage(m_self.lock(), id, message));
     errd();
 }
 
