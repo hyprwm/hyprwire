@@ -39,7 +39,7 @@ SSocketRawParsedMessage Hyprwire::parseFromFd(const Hyprutils::OS::CFileDescript
         msg.msg_control    = controlBuf.data();
         msg.msg_controllen = controlBuf.size();
 
-        sizeWritten = Syscalls::recvmsg(fd.get(), &msg, 0);
+        sizeWritten = Syscalls::recvmsg(fd.get(), &msg, MSG_CMSG_CLOEXEC);
         if (sizeWritten < 0)
             return {.bad = true};
 
