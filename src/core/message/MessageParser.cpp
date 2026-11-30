@@ -252,6 +252,11 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, size_t o
         }
         case HW_MESSAGE_TYPE_FATAL_PROTOCOL_ERROR: {
             auto msg = CFatalErrorMessage(data, off);
+            if (!msg.m_len) {
+                client->m_error = true;
+                Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_FATAL_PROTOCOL_ERROR)", client->m_fd.get());
+                return 0;
+            }
 
             Debug::log(ERR, "fatal protocol error: object {} error {}: {}", msg.m_objectId, msg.m_errorId, msg.m_errorMsg);
             client->m_error = true;

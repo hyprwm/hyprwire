@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <format>
+#include <stdexcept>
 #include <string_view>
 
 #include <hyprwire/core/types/MessageMagic.hpp>
@@ -162,6 +163,24 @@ std::string IMessage::parseData() const {
 
     result += " ) ";
     return result;
+}
+
+static std::span<const uint8_t> checkedSubspan(const std::vector<uint8_t>& data, size_t offset, size_t length) {
+    if (offset > data.size() || length > data.size() - offset)
+        throw std::out_of_range("message data is too short");
+
+    return std::span{data}.subspan(offset, length);
+}
+
+uint32_t IMessage::readUint(const std::vector<uint8_t>& data, size_t offset) {
+    uint32_t value = 0;
+    std::memcpy(&value, checkedSubspan(data, offset, sizeof(value)).data(), sizeof(value));
+    return value;
+}
+
+std::string IMessage::readString(const std::vector<uint8_t>& data, size_t offset, size_t length) {
+    const auto BYTES = checkedSubspan(data, offset, length);
+    return {BYTES.begin(), BYTES.end()};
 }
 
 const std::vector<int>& IMessage::fds() const {

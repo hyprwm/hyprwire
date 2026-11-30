@@ -17,7 +17,7 @@ CHelloMessage::CHelloMessage(const std::vector<uint8_t>& data, size_t offset) {
             HW_MESSAGE_TYPE_SUP, HW_MESSAGE_MAGIC_TYPE_VARCHAR, 0x03, 'V', 'A', 'X', HW_MESSAGE_MAGIC_END,
         };
 
-        if (std::memcmp(expected.data(), &data.at(offset), expected.size()) != 0)
+        if (std::memcmp(expected.data(), readString(data, offset, expected.size()).data(), expected.size()) != 0)
             return;
 
         m_len = expected.size();

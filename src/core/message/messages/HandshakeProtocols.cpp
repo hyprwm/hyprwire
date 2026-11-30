@@ -4,7 +4,6 @@
 #include "../../../helpers/Env.hpp"
 
 #include <stdexcept>
-#include <string_view>
 #include <hyprwire/core/types/MessageMagic.hpp>
 
 using namespace Hyprwire;
@@ -37,7 +36,7 @@ CHandshakeProtocolsMessage::CHandshakeProtocolsMessage(const std::vector<uint8_t
         for (size_t i = 0; i < els; ++i) {
             auto [strLen, strLenLen] = g_messageParser->parseVarInt(data, offset + needle);
 
-            m_protocols.at(i) = std::string_view{rc<const char*>(&data.at(offset + needle + strLenLen)), strLen};
+            m_protocols.at(i) = readString(data, offset + needle + strLenLen, strLen);
             needle += strLen + strLenLen;
         }
 
