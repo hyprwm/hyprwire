@@ -4,6 +4,7 @@
 #include <hyprutils/os/FileDescriptor.hpp>
 #include "../../helpers/Memory.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <vector>
 #include <thread>
@@ -55,7 +56,7 @@ namespace Hyprwire {
 
         WP<CServerSocket>                              m_self;
 
-        bool                                           m_threadCanPoll = false;
+        std::atomic<bool>                              m_threadCanPoll = false;
         std::thread                                    m_pollThread;
         std::recursive_mutex                           m_pollmtx;
         std::mutex                                     m_exportPollMtx;

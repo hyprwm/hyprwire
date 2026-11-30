@@ -66,9 +66,14 @@ CServerSocket::~CServerSocket() {
 
     if (m_pollThread.joinable()) {
         m_threadCanPoll = false;
-        m_pollEvent     = false;
         sc<void>(write(m_exitWriteFd.get(), "x", 1));
-        m_pollEventHandledCV.notify_all();
+
+        {
+            // or it could miss this
+            std::lock_guard lk(m_exportPollMtx);
+            m_pollEventHandledCV.notify_all();
+        }
+
         m_pollThread.join();
     }
 
@@ -511,7 +516,7 @@ int CServerSocket::extractLoopFD() {
                     m_pollEvent = true;
                     sc<void>(write(m_exportWriteFd.get(), "x", 1));
 
-                    m_pollEventHandledCV.wait_for(lk, std::chrono::milliseconds(5000), [this] { return !m_pollEvent; });
+                    m_pollEventHandledCV.wait_for(lk, std::chrono::milliseconds(5000), [this] { return !m_pollEvent || !m_threadCanPoll; });
                 }
             }
         });
