@@ -2,6 +2,7 @@
 #include "../MessageParser.hpp"
 #include "../../../helpers/Memory.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <stdexcept>
@@ -12,8 +13,16 @@
 using namespace Hyprwire;
 using namespace Hyprutils::OS;
 
+static std::pair<std::string, size_t> formatString(const std::span<const uint8_t>& s) {
+    const auto [LEN, BYTES] = g_messageParser->parseVarInt(s);
+    const auto STRING       = s.subspan(BYTES, std::min(LEN, s.size() - BYTES));
+
+    return {std::format("\"{}\"", std::string_view{rc<const char*>(STRING.data()), STRING.size()}), BYTES + STRING.size()};
+}
+
 static std::pair<std::string, size_t> formatPrimitiveType(const std::span<const uint8_t>& s, eMessageMagic type) {
     switch (type) {
+        case HW_MESSAGE_MAGIC_TYPE_SEQ:
         case HW_MESSAGE_MAGIC_TYPE_UINT: {
             if (s.size() < 4)
                 return {"", 0};
@@ -45,11 +54,7 @@ static std::pair<std::string, size_t> formatPrimitiveType(const std::span<const 
             std::memcpy(&id, &s[0], sizeof(id));
             return {std::format("object: {}", id == 0 ? "null" : std::to_string(id)), 4};
         }
-        case HW_MESSAGE_MAGIC_TYPE_VARCHAR: {
-            auto [len, intLen] = g_messageParser->parseVarInt(std::vector<uint8_t>(s.data(), s.data() + s.size() - 1), 0);
-            auto ptr           = rc<const char*>(&s[intLen]);
-            return {std::format("\"{}\"", std::string_view{ptr, len}), len + intLen};
-        }
+        case HW_MESSAGE_MAGIC_TYPE_VARCHAR: return formatString(s);
         default: break;
     }
 
@@ -104,16 +109,15 @@ std::string IMessage::parseData() const {
                 break;
             }
             case HW_MESSAGE_MAGIC_TYPE_VARCHAR: {
-                auto [len, intLen] = g_messageParser->parseVarInt(m_data, needle);
-                if (len > 0) {
-                    auto ptr = rc<const char*>(&m_data.at(needle + intLen));
-                    result += std::format("\"{}\"", std::string_view{ptr, len});
-                } else
-                    result += "\"\"";
-                needle += intLen + len;
+                auto [str, len] = formatString(std::span{m_data}.subspan(needle));
+                result += str;
+                needle += len;
                 break;
             }
             case HW_MESSAGE_MAGIC_TYPE_ARRAY: {
+                if (needle >= m_data.size())
+                    break;
+
                 auto thisType      = sc<eMessageMagic>(m_data.at(needle++));
                 auto [els, intLen] = g_messageParser->parseVarInt(m_data, needle);
                 result += "{ ";
