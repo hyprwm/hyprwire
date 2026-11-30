@@ -35,5 +35,9 @@ namespace Hyprwire {
 
       protected:
         IWireObject() = default;
+
+      private:
+        // the peer broke the protocol
+        void rejectCall(const std::string& reason);
     };
 };

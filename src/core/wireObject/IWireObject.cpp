@@ -256,7 +256,7 @@ uint32_t IWireObject::call(uint32_t id, ...) {
         msg.m_dependsOnSeq = m_seq;
         selfClient->m_client->m_pendingOutgoing.emplace_back(std::move(msg));
         if (returnSeq) {
-            selfClient->m_client->makeObject(m_protocolName, method.returnsType, returnSeq);
+            selfClient->m_client->makeObject(m_protocolName, method.returnsType, m_version, returnSeq);
             return returnSeq;
         }
     } else {
@@ -264,7 +264,7 @@ uint32_t IWireObject::call(uint32_t id, ...) {
         if (returnSeq) {
             // we are a client
             auto selfClient = reinterpretPointerCast<CClientObject>(m_self.lock());
-            selfClient->m_client->makeObject(m_protocolName, method.returnsType, returnSeq);
+            selfClient->m_client->makeObject(m_protocolName, method.returnsType, m_version, returnSeq);
             return returnSeq;
         }
     }
@@ -279,12 +279,16 @@ void IWireObject::listen(uint32_t id, void* fn) {
     m_listeners.at(id) = fn;
 }
 
+void IWireObject::rejectCall(const std::string& reason) {
+    Debug::log(ERR, "core protocol error: {}", reason);
+    error(m_id, reason);
+    errd();
+}
+
 void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std::vector<CFileDescriptor> fds) {
     const auto METHODS = methodsIn();
     if (METHODS.size() <= id) {
-        const auto MSG = std::format("invalid method {} for object {}", id, m_id);
-        Debug::log(ERR, "core protocol error: {}", MSG);
-        error(m_id, MSG);
+        rejectCall(std::format("invalid method {} for object {}", id, m_id));
         return;
     }
 
@@ -298,9 +302,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
     params.append_range(method.params);
 
     if (method.since > m_version) {
-        const auto MSG = std::format("method {} since {} but has {}", id, method.since, m_version);
-        Debug::log(ERR, "core protocol error: {}", MSG);
-        error(m_id, MSG);
+        rejectCall(std::format("method {} since {} but has {}", id, method.since, m_version));
         return;
     }
 
@@ -308,9 +310,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
     size_t                 dataI    = 0;
     for (size_t i = 0; i < params.size(); ++i) {
         if (dataI >= data.size()) {
-            const auto MSG = std::format("method {} param idx {} is truncated", id, i);
-            Debug::log(ERR, "core protocol error: {}", MSG);
-            error(m_id, MSG);
+            rejectCall(std::format("method {} param idx {} is truncated", id, i));
             return;
         }
 
@@ -319,9 +319,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
 
         if (PARAM != WIRE_PARAM) {
             // raise protocol error
-            const auto MSG = std::format("method {} param idx {} should be {} but was {}", id, i, magicToString(PARAM), magicToString(WIRE_PARAM));
-            Debug::log(ERR, "core protocol error: {}", MSG);
-            error(m_id, MSG);
+            rejectCall(std::format("method {} param idx {} should be {} but was {}", id, i, magicToString(PARAM), magicToString(WIRE_PARAM)));
             return;
         }
 
@@ -339,9 +337,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
             case HW_MESSAGE_MAGIC_TYPE_VARCHAR: {
                 const auto length = validatedStringLength(data.subspan(dataI + 1));
                 if (!length) {
-                    const auto MSG = std::format("method {} param idx {} is not a complete NUL-free VARCHAR", id, i);
-                    Debug::log(ERR, "core protocol error: {}", MSG);
-                    error(m_id, MSG);
+                    rejectCall(std::format("method {} param idx {} is not a complete NUL-free VARCHAR", id, i));
                     return;
                 }
 
@@ -350,9 +346,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
             }
             case HW_MESSAGE_MAGIC_TYPE_ARRAY: {
                 if (data.size() - dataI < 3) {
-                    const auto MSG = std::format("failed demarshaling array message");
-                    Debug::log(ERR, "core protocol error: {}", MSG);
-                    error(m_id, MSG);
+                    rejectCall("failed demarshaling array message");
                     return;
                 }
 
@@ -361,17 +355,13 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
 
                 if (arrType != wireType) {
                     // raise protocol error
-                    const auto MSG = std::format("method {} param idx {} should be array of {} but was array of {}", id, i, magicToString(arrType), magicToString(wireType));
-                    Debug::log(ERR, "core protocol error: {}", MSG);
-                    error(m_id, MSG);
+                    rejectCall(std::format("method {} param idx {} should be array of {} but was array of {}", id, i, magicToString(arrType), magicToString(wireType)));
                     return;
                 }
 
                 const auto [arrLen, lenLen] = parseArgumentLength(data.subspan(dataI + 2));
                 if (!lenLen) {
-                    const auto MSG = std::format("failed demarshaling array message");
-                    Debug::log(ERR, "core protocol error: {}", MSG);
-                    error(m_id, MSG);
+                    rejectCall("failed demarshaling array message");
                     return;
                 }
 
@@ -379,9 +369,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
 
                 if (arrLen > HYPRWIRE_MAX_ARRAY_LENGTH) {
                     // raise protocol error
-                    const auto MSG = std::format("method {} param idx {} max array size of {} exceeded", id, i, HYPRWIRE_MAX_ARRAY_LENGTH);
-                    Debug::log(ERR, "core protocol error: {}", MSG);
-                    error(m_id, MSG);
+                    rejectCall(std::format("method {} param idx {} max array size of {} exceeded", id, i, HYPRWIRE_MAX_ARRAY_LENGTH));
                     return;
                 }
 
@@ -400,9 +388,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
                         for (size_t j = 0; j < arrLen; ++j) {
                             const auto length = validatedStringLength(data.subspan(dataI + arrMessageLen));
                             if (!length) {
-                                const auto MSG = std::format("method {} param idx {} array element {} is not a complete NUL-free VARCHAR", id, i, j);
-                                Debug::log(ERR, "core protocol error: {}", MSG);
-                                error(m_id, MSG);
+                                rejectCall(std::format("method {} param idx {} array element {} is not a complete NUL-free VARCHAR", id, i, j));
                                 return;
                             }
 
@@ -414,9 +400,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
                         break;
                     }
                     default: {
-                        const auto MSG = std::format("failed demarshaling array message");
-                        Debug::log(ERR, "core protocol error: {}", MSG);
-                        error(m_id, MSG);
+                        rejectCall("failed demarshaling array message");
                         return;
                     }
                 }
@@ -425,18 +409,14 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
                 break;
             }
             case HW_MESSAGE_MAGIC_TYPE_OBJECT_ID: {
-                const auto MSG = std::format("object type is not impld");
-                Debug::log(ERR, "core protocol error: {}", MSG);
-                error(m_id, MSG);
+                rejectCall("object type is not impld");
                 return;
             }
         }
     }
 
     if (dataI >= data.size() || data[dataI] != HW_MESSAGE_MAGIC_END) {
-        const auto MSG = std::format("method {} has missing end marker or unexpected arguments", id);
-        Debug::log(ERR, "core protocol error: {}", MSG);
-        error(m_id, MSG);
+        rejectCall(std::format("method {} has missing end marker or unexpected arguments", id));
         return;
     }
 
@@ -586,9 +566,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
                         break;
                     }
                     default: {
-                        const auto MSG = std::format("failed demarshaling array message");
-                        Debug::log(ERR, "core protocol error: {}", MSG);
-                        error(m_id, MSG);
+                        rejectCall("failed demarshaling array message");
                         return;
                     }
                 }
@@ -597,9 +575,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
                 break;
             }
             case HW_MESSAGE_MAGIC_TYPE_OBJECT_ID: {
-                const auto MSG = std::format("object type is not impld");
-                Debug::log(ERR, "core protocol error: {}", MSG);
-                error(m_id, MSG);
+                rejectCall("object type is not impld");
                 return;
             }
             case HW_MESSAGE_MAGIC_TYPE_FD: {
