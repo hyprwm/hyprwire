@@ -4,6 +4,7 @@
 #include <hyprwire/core/ServerSocket.hpp>
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <vector>
 #include "../message/MessageBuffer.hpp"
 #include "../socket/OutgoingQueue.hpp"
@@ -35,6 +36,7 @@ namespace Hyprwire {
         void                                    updateDeadline();
         SP<CServerObject>                       createObject(const std::string& protocol, const std::string& object, uint32_t version, uint32_t seq);
         void                                    destroyObject(uint32_t id);
+        void                                    collectDestroyedObjects();
         void                                    onBind(SP<CServerObject> obj);
         void                                    onGeneric(CGenericProtocolMessage& msg);
         void                                    dispatchFirstPoll();
@@ -53,7 +55,7 @@ namespace Hyprwire {
 
         CMessageBuffer                          m_incoming;
 
-        std::vector<SP<CServerObject>>          m_objects;
+        std::map<uint32_t, SP<CServerObject>>   m_objects; // by id
 
         WP<CServerSocket>                       m_server;
         WP<CServerClient>                       m_self;

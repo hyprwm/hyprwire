@@ -249,7 +249,7 @@ TEST_F(CBackpressureTest, RequestsOfAClientThatLeftAreStillHandled) {
                          ++calls;
                          object->call(STRING_METHOD, "reply");
                      }));
-    m_client->m_objects.emplace_back(m_object);
+    m_client->m_objects.emplace(7, m_object);
 
     {
         auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_peer.take()));

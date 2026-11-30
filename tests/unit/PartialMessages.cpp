@@ -226,7 +226,7 @@ class CPartialMessagesTest : public testing::Test {
 
         auto object      = makeObject<CServerObject>();
         object->m_client = m_client;
-        m_client->m_objects.emplace_back(object);
+        m_client->m_objects.emplace(7, object);
     }
 
     template <typename T>
@@ -383,7 +383,7 @@ TEST_F(CPartialMessagesTest, OversizedMessagesAreNotSent) {
     startServer();
 
     const std::string STRING(HYPRWIRE_MAX_MESSAGE_LENGTH, 'x');
-    m_client->m_objects.front()->call(0, STRING.c_str());
+    m_client->m_objects.at(7)->call(0, STRING.c_str());
     EXPECT_TRUE(m_client->m_error);
 
     char byte = 0;

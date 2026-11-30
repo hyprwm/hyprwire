@@ -298,6 +298,7 @@ A peer that exceeds these is disconnected. The server only limits the handshake 
 | Array elements                          | 65535                 |
 | Message length                          | 4 MiB                 |
 | Unsent data per client (server)         | 16 MiB                |
+| Objects per client (server)             | 65535                 |
 | Finishing the handshake (server)        | 5 seconds             |
 | Finishing a message with fds (server)   | 5 seconds             |
 | Taking a message with fds (server)      | 5 seconds             |

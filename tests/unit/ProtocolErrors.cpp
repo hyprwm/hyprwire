@@ -156,7 +156,7 @@ TEST_F(CProtocolErrorsTest, ServerIgnoresCallsToObjectsItDestroyed) {
     auto object = makeObject<CServerObject>(7);
     object->listen(0, rc<void*>(onUint));
     object->m_client = client;
-    client->m_objects.emplace_back(object);
+    client->m_objects.emplace(7, object);
     g_calls = 0;
 
     object->call(1);

@@ -10,6 +10,7 @@ namespace Hyprwire {
     constexpr const uint32_t HYPRWIRE_MAX_MESSAGE_LENGTH  = 4 * 1024 * 1024;
     constexpr const uint32_t HYPRWIRE_MAX_FDS_PER_MESSAGE = 255;
     constexpr const uint32_t HYPRWIRE_MAX_QUEUED_LENGTH   = 16 * 1024 * 1024;
+    constexpr const uint32_t HYPRWIRE_MAX_OBJECTS         = 65535;
 
     // how long we wait for a peer to finish what it started
     constexpr const auto HYPRWIRE_PEER_TIMEOUT = std::chrono::milliseconds(5000);

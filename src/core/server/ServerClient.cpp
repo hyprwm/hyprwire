@@ -47,7 +47,7 @@ void CServerClient::disconnect() {
 
     auto objects = std::exchange(m_objects, {});
 
-    for (const auto& o : objects) {
+    for (const auto& [id, o] : objects) {
         o->m_destroyed = true;
         o->sendDestroyIfNeeded();
     }
@@ -167,11 +167,26 @@ SP<CServerObject> CServerClient::createObject(const std::string& protocol, const
     if (m_error || !m_server)
         return nullptr;
 
+    if (m_objects.size() >= HYPRWIRE_MAX_OBJECTS)
+        collectDestroyedObjects();
+
+    if (m_objects.size() >= HYPRWIRE_MAX_OBJECTS) {
+        Debug::log(ERR, "[{} @ {:.3f}] Error: client has too many objects", m_fd.get(), steadyMillis());
+        sendMessage(CFatalErrorMessage(nullptr, sc<uint32_t>(-1), "Too many objects"));
+        m_error = true;
+        return nullptr;
+    }
+
+    // ids wrap around eventually
+    while (m_maxId == 0 || m_objects.contains(m_maxId)) {
+        ++m_maxId;
+    }
+
     auto obj       = makeShared<CServerObject>(m_self.lock());
     obj->m_id      = m_maxId++;
     obj->m_self    = obj;
     obj->m_version = version;
-    m_objects.emplace_back(obj);
+    m_objects.emplace(obj->m_id, obj);
 
     for (const auto& p : m_server->m_impls) {
         if (p->protocol()->specName() != protocol)
@@ -228,7 +243,22 @@ SP<CServerObject> CServerClient::createObject(const std::string& protocol, const
 }
 
 void CServerClient::destroyObject(uint32_t id) {
-    std::erase_if(m_objects, [id](const auto& obj) { return obj && obj->m_id == id; });
+    // destroyed last, as that might run user code that modifies m_objects
+    const auto OBJECT = m_objects.extract(id);
+}
+
+// the ones we destroyed were only kept for calls that were still in flight
+void CServerClient::collectDestroyedObjects() {
+    // destroyed last, as that might run user code that modifies m_objects
+    std::vector<SP<CServerObject>> destroyed;
+
+    std::erase_if(m_objects, [&destroyed](const auto& item) {
+        if (!item.second->m_destroyed)
+            return false;
+
+        destroyed.emplace_back(item.second);
+        return true;
+    });
 }
 
 void CServerClient::onBind(SP<CServerObject> obj) {
@@ -250,16 +280,9 @@ void CServerClient::onBind(SP<CServerObject> obj) {
 }
 
 void CServerClient::onGeneric(CGenericProtocolMessage& msg) {
-    SP<CServerObject> object;
+    const auto IT = m_objects.find(msg.m_object);
 
-    for (const auto& o : m_objects) {
-        if (o && o->m_id == msg.m_object) {
-            object = o;
-            break;
-        }
-    }
-
-    if (!object) {
+    if (IT == m_objects.end()) {
         const auto error = std::format("generic message references unknown object {}", msg.m_object);
         Debug::log(ERR, "[{} @ {:.3f}] -> {}", m_fd.get(), steadyMillis(), error);
         sendMessage(CFatalErrorMessage(msg.m_object, static_cast<uint32_t>(-1), error));
@@ -267,7 +290,9 @@ void CServerClient::onGeneric(CGenericProtocolMessage& msg) {
         return;
     }
 
-    object->called(msg.m_method, msg.m_dataSpan, std::move(msg.m_fds));
+    // it might destroy itself
+    const auto OBJECT = IT->second;
+    OBJECT->called(msg.m_method, msg.m_dataSpan, std::move(msg.m_fds));
 }
 
 int CServerClient::getPID() {
