@@ -7,6 +7,8 @@
 #include "core/client/ClientObject.hpp"
 #include "core/client/ClientSocket.hpp"
 #include "core/message/MessageType.hpp"
+#include "core/message/messages/HandshakeAck.hpp"
+#include "core/message/messages/Hello.hpp"
 #include "core/server/ServerClient.hpp"
 #include "core/server/ServerObject.hpp"
 #include "core/server/ServerSocket.hpp"
@@ -209,4 +211,27 @@ TEST_F(CProtocolErrorsTest, DestroyHandlersOfOrphansCanAddObjects) {
     client->collectOrphanedObjects();
     EXPECT_EQ(destroyed, 8u);
     EXPECT_EQ(client->m_objects.size(), 8u * 64);
+}
+
+TEST_F(CProtocolErrorsTest, HandshakesNeedASupportedVersion) {
+    const auto HELLO = CHelloMessage().m_data;
+
+    for (const auto& [messages, valid] : std::vector<std::pair<std::vector<std::vector<uint8_t>>, bool>>{
+             {{HELLO, CHandshakeAckMessage(1).m_data}, true},
+             {{HELLO, CHandshakeAckMessage(0).m_data}, false},
+             {{HELLO, CHandshakeAckMessage(2).m_data}, false},
+             {{CHandshakeAckMessage(1).m_data}, false},
+         }) {
+        SetUp();
+        auto server = IServerSocket::open();
+        auto client = reinterpretPointerCast<CServerClient>(server->addClient(m_ours.take()));
+
+        for (const auto& message : messages) {
+            ASSERT_EQ(write(m_theirs.get(), message.data(), message.size()), sc<ssize_t>(message.size()));
+        }
+
+        server->dispatchEvents(false);
+        EXPECT_EQ(client->m_error, !valid);
+        EXPECT_EQ(client->m_version, valid ? 1u : 0u);
+    }
 }
