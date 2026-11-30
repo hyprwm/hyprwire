@@ -476,6 +476,66 @@ class C{}ProtocolSpec : public Hyprwire::IProtocolSpec {{
     return true;
 }
 
+static std::string listenerType(const SMethodSpec& method, bool hasSeq) {
+    return std::format("std::function<void({})>", argsToC(method.args, true, false, hasSeq));
+}
+
+// nobody else will close the fds of a message without a listener
+static std::string closeUnhandledFds(const SMethodSpec& method) {
+    std::string code;
+
+    for (const auto& arg : method.args) {
+        if (arg.magic == Hyprwire::HW_MESSAGE_MAGIC_TYPE_FD)
+            code += std::format("        ::close({});\n", arg.name);
+        else if (arg.arrType == Hyprwire::HW_MESSAGE_MAGIC_TYPE_FD)
+            code += std::format("        for (uint32_t _i = 0; _i < {}_len; ++_i) {{\n            ::close({}[_i]);\n        }}\n", arg.name, arg.name);
+    }
+
+    return code;
+}
+
+static std::string generateThunk(const SObjectSpec& object, const SMethodSpec& method, const std::string& className, bool hasSeq) {
+    const auto ARGS = argsToC(method.args, false, false, hasSeq, true);
+
+    // the listener is kept alive, as it might destroy its own object
+    return std::format(R"#(
+static void {}_method{}(Hyprwire::IObject* r{}) {{
+    const auto _self = rc<{}*>(r->getData());
+    const auto _fn   = _self ? _self->m_listeners.{} : nullptr;
+    if (!_fn || !*_fn) {{
+{}        return;
+    }}
+
+    (*_fn)({});
+}}
+)#",
+                       object.nameCamel, method.idx, ARGS.empty() ? "" : ", " + ARGS, className, method.name, closeUnhandledFds(method),
+                       argsToC(method.args, false, true, hasSeq, false, true));
+}
+
+static std::string generateListenerSetter(const SMethodSpec& method, const std::string& className, bool hasSeq) {
+    const auto TYPE = listenerType(method, hasSeq);
+
+    return std::format(R"#(
+void {}::set{}({}&& fn) {{
+    m_listeners.{} = makeShared<{}>(std::move(fn));
+}}
+)#",
+                       className, capitalize(camelize(method.name)), TYPE, method.name, TYPE);
+}
+
+static std::string generateDestructor(const std::string& className) {
+    return std::format(R"#(
+{}::~{}() {{
+    // the wire object might outlive us
+    if (m_object->getData() == this)
+        m_object->setData(nullptr);
+
+    // TODO: call destructor if present
+}})#",
+                       className, className);
+}
+
 static bool generateClientCodeHeader(const pugi::xml_document& doc) {
     HEADER_IMPL += std::format(R"#(
 #pragma once
@@ -517,9 +577,9 @@ class CC{}Object {{
         HEADER_IMPL += "\n  private:\n\tstruct {\n";
 
         for (const auto& m : o.s2c) {
-            HEADER_IMPL += std::format(R"#( std::function<void({})> {};
+            HEADER_IMPL += std::format(R"#( Hyprutils::Memory::CSharedPointer<{}> {};
 )#",
-                                       argsToC(m.args, true), m.name);
+                                       listenerType(m, false), m.name);
         }
 
         HEADER_IMPL += R"#( } m_listeners;
@@ -554,6 +614,8 @@ static bool generateClientCodeSource(const pugi::xml_document& doc) {
 #include "{}-client.hpp"
 #undef private
 
+#include <unistd.h>
+
 using namespace Hyprutils::Memory;
 #define SP CSharedPointer
     )#",
@@ -561,15 +623,7 @@ using namespace Hyprutils::Memory;
 
     for (const auto& o : OBJECT_SPECS) {
         for (const auto& m : o.s2c) {
-            SOURCE += std::format(R"#(
-static void {}_method{}(Hyprwire::IObject* r{}) {{
-    auto& fn = rc<{}*>(r->getData())->m_listeners.{};
-    if (fn)
-        fn({});
-}}
-)#",
-                                  o.nameCamel, m.idx, m.args.empty() ? "" : ", " + argsToC(m.args, false, false, false, true), std::format("CC{}Object", capitalize(o.nameCamel)),
-                                  m.name, argsToC(m.args, false, true, false, false, true));
+            SOURCE += generateThunk(o, m, std::format("CC{}Object", capitalize(o.nameCamel)), false);
         }
 
         SOURCE += std::format(R"#(
@@ -584,13 +638,7 @@ CC{}Object::CC{}Object(Hyprutils::Memory::CSharedPointer<Hyprwire::IObject>&& ob
                                   m.idx, o.nameCamel, m.idx);
         }
 
-        SOURCE += std::format(R"#(
-}}
-
-CC{}Object::~CC{}Object() {{
-    ; // TODO: call destructor if present
-}})#",
-                              capitalize(o.nameCamel), capitalize(o.nameCamel));
+        SOURCE += "\n}\n" + generateDestructor(std::format("CC{}Object", capitalize(o.nameCamel)));
 
         for (const auto& m : o.c2s) {
             if (m.returns.empty()) {
@@ -615,12 +663,7 @@ SP<Hyprwire::IObject> CC{}Object::send{}({}) {{
         }
 
         for (const auto& m : o.s2c) {
-            SOURCE += std::format(R"#(
-void CC{}Object::set{}(std::function<void({})>&& fn) {{
-    m_listeners.{} = std::move(fn);
-}}
-)#",
-                                  capitalize(o.nameCamel), capitalize(camelize(m.name)), argsToC(m.args, true), m.name);
+            SOURCE += generateListenerSetter(m, std::format("CC{}Object", capitalize(o.nameCamel)), false);
         }
     }
 
@@ -707,9 +750,9 @@ class C{}Object {{
         HEADER_IMPL += "\n  private:\n\tstruct {\n";
 
         for (const auto& m : o.c2s) {
-            HEADER_IMPL += std::format(R"#( std::function<void({})> {};
+            HEADER_IMPL += std::format(R"#( Hyprutils::Memory::CSharedPointer<{}> {};
 )#",
-                                       argsToC(m.args, true, false, !m.returns.empty()), m.name);
+                                       listenerType(m, !m.returns.empty()), m.name);
         }
 
         HEADER_IMPL += R"#( } m_listeners;
@@ -745,6 +788,8 @@ static bool generateServerCodeSource(const pugi::xml_document& doc) {
 #include "{}-server.hpp"
 #undef private
 
+#include <unistd.h>
+
 using namespace Hyprutils::Memory;
 #define SP CSharedPointer
     )#",
@@ -752,15 +797,7 @@ using namespace Hyprutils::Memory;
 
     for (const auto& o : OBJECT_SPECS) {
         for (const auto& m : o.c2s) {
-            SOURCE += std::format(R"#(
-static void {}_method{}(Hyprwire::IObject* r{}) {{
-    auto& fn = rc<{}*>(r->getData())->m_listeners.{};
-    if (fn)
-        fn({});
-}}
-)#",
-                                  o.nameCamel, m.idx, m.args.empty() && m.returns.empty() ? "" : ", " + argsToC(m.args, false, false, !m.returns.empty(), true),
-                                  std::format("C{}Object", capitalize(o.nameCamel)), m.name, argsToC(m.args, false, true, !m.returns.empty(), false, true));
+            SOURCE += generateThunk(o, m, std::format("C{}Object", capitalize(o.nameCamel)), !m.returns.empty());
         }
 
         SOURCE += std::format(R"#(
@@ -775,13 +812,7 @@ C{}Object::C{}Object(Hyprutils::Memory::CSharedPointer<Hyprwire::IObject>&& obje
                                   m.idx, o.nameCamel, m.idx);
         }
 
-        SOURCE += std::format(R"#(
-}}
-
-C{}Object::~C{}Object() {{
-    ; // TODO: call destructor if present
-}})#",
-                              capitalize(o.nameCamel), capitalize(o.nameCamel));
+        SOURCE += "\n}\n" + generateDestructor(std::format("C{}Object", capitalize(o.nameCamel)));
 
         for (const auto& m : o.s2c) {
             SOURCE +=
@@ -794,12 +825,7 @@ void C{}Object::send{}({}) {{
         }
 
         for (const auto& m : o.c2s) {
-            SOURCE += std::format(R"#(
-void C{}Object::set{}(std::function<void({})>&& fn) {{
-    m_listeners.{} = std::move(fn);
-}}
-)#",
-                                  capitalize(o.nameCamel), capitalize(camelize(m.name)), argsToC(m.args, true, false, !m.returns.empty()), m.name);
+            SOURCE += generateListenerSetter(m, std::format("C{}Object", capitalize(o.nameCamel)), !m.returns.empty());
         }
     }
 
