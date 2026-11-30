@@ -35,6 +35,7 @@ namespace Hyprwire {
         bool                                           dispatchNewConnections();
         bool                                           dispatchExistingConnections();
         bool                                           dispatchPending();
+        void                                           dispatchPasses();
         bool                                           dispatchClient(SP<CServerClient> client);
         void                                           clearEventFd();
         void                                           clearWakeupFd();
@@ -43,7 +44,7 @@ namespace Hyprwire {
 
         std::vector<SP<IProtocolServerImplementation>> m_impls;
 
-        Hyprutils::OS::CFileDescriptor                 m_fd;
+        Hyprutils::OS::CFileDescriptor                 m_fd, m_reserveFd;
         Hyprutils::OS::CFileDescriptor                 m_exportFd, m_exportWriteFd;
         Hyprutils::OS::CFileDescriptor                 m_exitFd, m_exitWriteFd;
         Hyprutils::OS::CFileDescriptor                 m_wakeupFd, m_wakeupWriteFd;
@@ -67,6 +68,7 @@ namespace Hyprwire {
 
       private:
         SP<CServerClient> createClient(int fd);
+        void              rejectConnection();
         bool              m_destroying = false;
     };
 };
