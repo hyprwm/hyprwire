@@ -48,7 +48,8 @@ namespace Hyprwire {
         virtual Hyprutils::Memory::CSharedPointer<IObject> bindProtocol(const Hyprutils::Memory::CSharedPointer<IProtocolSpec>& spec, uint32_t version) = 0;
 
         /*
-            Bind without waiting for the server's binding reply. Writes may still block under backpressure.
+            Bind without waiting for the server's binding reply. Writes may still block under backpressure,
+            until the server is considered gone after a few seconds.
             A non-empty completion is called exactly once, with a confirmed object or nullptr on failure.
             Validation failures may complete inline; pending binds complete during dispatch or socket teardown.
             Success runs before subsequent events, allowing the completion to attach object listeners.

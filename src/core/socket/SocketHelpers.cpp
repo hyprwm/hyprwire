@@ -88,3 +88,39 @@ SSocketRawParsedMessage Hyprwire::parseFromFd(const CFileDescriptor& fd) {
 
     return message;
 }
+
+ssize_t Hyprwire::sendToFd(const CFileDescriptor& fd, const std::span<const uint8_t>& data, const std::span<const CFileDescriptor>& fds) {
+    // sendmsg doesn't write to it
+    iovec  io  = {.iov_base = cc<uint8_t*>(data.data()), .iov_len = data.size()};
+    msghdr msg = {};
+
+    msg.msg_iov    = &io;
+    msg.msg_iovlen = 1;
+
+    std::vector<uint8_t> controlBuf;
+
+    if (!fds.empty()) {
+        controlBuf.resize(CMSG_SPACE(sizeof(int) * fds.size()));
+
+        msg.msg_control    = controlBuf.data();
+        msg.msg_controllen = controlBuf.size();
+
+        cmsghdr* cmsg    = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type  = SCM_RIGHTS;
+        cmsg->cmsg_len   = CMSG_LEN(sizeof(int) * fds.size());
+
+        int* numbers = rc<int*>(CMSG_DATA(cmsg));
+        for (size_t i = 0; i < fds.size(); ++i) {
+            numbers[i] = fds[i].get();
+        }
+    }
+
+    ssize_t sent = -1;
+
+    do {
+        sent = Syscalls::sendmsg(fd.get(), &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
+    } while (sent < 0 && errno == EINTR);
+
+    return sent;
+}

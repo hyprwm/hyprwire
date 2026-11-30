@@ -48,7 +48,7 @@ SP<IServerSocket> IServerSocket::open() {
 
 CServerSocket::CServerSocket() {
     int pipes[2];
-    if (pipe2(pipes, O_CLOEXEC) < 0)
+    if (pipe2(pipes, O_CLOEXEC | O_NONBLOCK) < 0)
         Debug::log(ERR, "[- @ {:.3f}] Open wakeup pipes: {}", steadyMillis(), strerror(errno));
 
     else {
@@ -148,6 +148,7 @@ void CServerSocket::addImplementation(SP<IProtocolServerImplementation>&& x) {
 }
 
 bool CServerSocket::dispatchPending() {
+    recheckPollFds();
     Syscalls::poll(m_pollfds.data(), m_pollfds.size(), 0);
     if (dispatchNewConnections())
         return dispatchPending();
@@ -160,15 +161,16 @@ bool CServerSocket::dispatchEvents(bool block) {
 
     m_pollmtx.lock();
 
+    // read from our event fd to avoid events. Not after, as dispatching might cause new ones
+    clearEventFd();
+    clearWakeupFd();
+
     while (dispatchPending()) {
         ;
     }
 
-    // read from our event fd to avoid events
-    clearEventFd();
-    clearWakeupFd();
-
     if (block) {
+        recheckPollFds();
         Syscalls::poll(m_pollfds.data(), m_pollfds.size(), -1);
         while (dispatchPending()) {
             ;
@@ -236,7 +238,7 @@ SP<IServerClient> CServerSocket::addClient(int fd) {
     recheckPollFds();
 
     // wake up any poller
-    sc<void>(write(m_wakeupWriteFd.get(), "x", 1));
+    wakeup();
 
     return x;
 }
@@ -260,33 +262,44 @@ size_t CServerSocket::internalFds() {
     return m_isEmptyListener ? 2 : 3;
 }
 
+void CServerSocket::wakeup() {
+    sc<void>(write(m_wakeupWriteFd.get(), "x", 1));
+}
+
 //
 void CServerSocket::recheckPollFds() {
-    m_pollfds.clear();
+    m_pollfds = makePollFds();
+}
+
+std::vector<pollfd> CServerSocket::makePollFds() const {
+    std::vector<pollfd> pollfds;
+    pollfds.reserve(m_clients.size() + 3);
 
     if (!m_isEmptyListener) {
-        m_pollfds.emplace_back(pollfd{
+        pollfds.emplace_back(pollfd{
             .fd     = m_fd.get(),
             .events = POLLIN,
         });
     }
 
-    m_pollfds.emplace_back(pollfd{
+    pollfds.emplace_back(pollfd{
         .fd     = m_exitFd.get(),
         .events = POLLIN,
     });
 
-    m_pollfds.emplace_back(pollfd{
+    pollfds.emplace_back(pollfd{
         .fd     = m_wakeupFd.get(),
         .events = POLLIN,
     });
 
     for (const auto& c : m_clients) {
-        m_pollfds.emplace_back(pollfd{
+        pollfds.emplace_back(pollfd{
             .fd     = c->m_fd.get(),
-            .events = POLLIN,
+            .events = c->pollEvents(),
         });
     }
+
+    return pollfds;
 }
 
 bool CServerSocket::dispatchNewConnections() {
@@ -325,11 +338,14 @@ bool CServerSocket::dispatchExistingConnections() {
     for (size_t i = internalFds(); i < m_pollfds.size(); ++i) {
         const auto& client = m_clients.at(i - internalFds());
         const auto  events = m_pollfds.at(i).revents;
-        if (client->m_error || (events & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
+        if (client->m_error || (events & (POLLIN | POLLOUT | POLLHUP | POLLERR | POLLNVAL)))
             ready.push_back({client, events});
     }
 
     for (const auto& [client, events] : ready) {
+        if (!client->m_error && (events & POLLOUT))
+            client->flush();
+
         // a peer that hung up won't send anything new, so take all that's left
         while (!client->m_error && (events & POLLIN) && dispatchClient(client) && (events & POLLHUP)) {
             ;
@@ -417,30 +433,7 @@ int CServerSocket::extractLoopFD() {
             while (m_threadCanPoll) {
                 m_pollmtx.lock();
 
-                std::vector<pollfd> pollfds;
-                if (!m_isEmptyListener) {
-                    pollfds.emplace_back(pollfd{
-                        .fd     = m_fd.get(),
-                        .events = POLLIN,
-                    });
-                }
-
-                pollfds.emplace_back(pollfd{
-                    .fd     = m_exitFd.get(),
-                    .events = POLLIN,
-                });
-
-                pollfds.emplace_back(pollfd{
-                    .fd     = m_wakeupFd.get(),
-                    .events = POLLIN,
-                });
-
-                for (const auto& c : m_clients) {
-                    pollfds.emplace_back(pollfd{
-                        .fd     = c->m_fd.get(),
-                        .events = POLLIN,
-                    });
-                }
+                auto pollfds = makePollFds();
 
                 m_pollmtx.unlock();
 
