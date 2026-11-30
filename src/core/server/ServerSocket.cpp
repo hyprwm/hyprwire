@@ -91,6 +91,10 @@ bool CServerSocket::attempt(const std::string& path) {
         if (ec)
             return false;
 
+        // connecting to those is refused as well, but they are not ours to remove
+        if (!std::filesystem::is_socket(path, ec))
+            return false;
+
         // check if the socket is alive, if so, fuck off.
         m_fd                      = CFileDescriptor{socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)};
         sockaddr_un serverAddress = {.sun_family = AF_UNIX};

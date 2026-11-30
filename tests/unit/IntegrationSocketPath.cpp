@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -138,4 +139,17 @@ TEST(IntegrationSocketPath, RejectsPathLongerThanUnixSocketLimit) {
 
     EXPECT_EQ(IServerSocket::open(longPath), nullptr);
     EXPECT_EQ(IClientSocket::open(longPath), nullptr);
+}
+
+TEST(IntegrationSocketPath, KeepsFilesThatAreNotSockets) {
+    const auto socketPath = makeSocketPath("file");
+    std::ofstream{socketPath} << "important";
+
+    EXPECT_EQ(IServerSocket::open(socketPath), nullptr);
+    EXPECT_TRUE(std::filesystem::is_regular_file(socketPath));
+    EXPECT_EQ(std::filesystem::file_size(socketPath), 9u);
+
+    std::error_code ec;
+    std::filesystem::remove(socketPath, ec);
+    std::filesystem::remove(std::filesystem::path(socketPath).parent_path(), ec);
 }
