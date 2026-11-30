@@ -1,0 +1,119 @@
+#include <gtest/gtest.h>
+
+#include <hyprwire/hyprwire.hpp>
+#include <hyprwire/core/types/MessageMagic.hpp>
+#include <hyprutils/os/FileDescriptor.hpp>
+
+#include "core/client/ClientObject.hpp"
+#include "core/client/ClientSocket.hpp"
+#include "core/message/MessageType.hpp"
+#include "core/server/ServerClient.hpp"
+#include "core/server/ServerObject.hpp"
+#include "core/server/ServerSocket.hpp"
+
+#include <cstring>
+
+#include <sys/socket.h>
+#include <unistd.h>
+
+using namespace Hyprwire;
+using namespace Hyprutils::OS;
+
+class CProtocolErrorsSpec : public IProtocolObjectSpec {
+  public:
+    std::string objectName() override {
+        return "object";
+    }
+
+    const std::vector<SMethod>& c2s() override {
+        return m_c2s;
+    }
+
+    const std::vector<SMethod>& s2c() override {
+        return m_s2c;
+    }
+
+  private:
+    std::vector<SMethod> m_c2s = {
+        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_UINT}},
+        SMethod{.idx = 1, .returnsType = "object"},
+    };
+
+    std::vector<SMethod> m_s2c = {
+        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_UINT}, .since = 1},
+        SMethod{.idx = 1, .isDestructor = true},
+    };
+};
+
+class CProtocolErrorsProtocol : public IProtocolSpec {
+  public:
+    std::string specName() override {
+        return "protocol";
+    }
+
+    uint32_t specVer() override {
+        return 3;
+    }
+
+    std::vector<SP<IProtocolObjectSpec>> objects() override {
+        return {makeShared<CProtocolErrorsSpec>()};
+    }
+};
+
+class CProtocolErrorsClientImpl : public IProtocolClientImplementation {
+  public:
+    SP<IProtocolSpec> protocol() override {
+        return makeShared<CProtocolErrorsProtocol>();
+    }
+
+    std::vector<SP<SClientObjectImplementation>> implementation() override {
+        return {};
+    }
+};
+
+class CProtocolErrorsTest : public testing::Test {
+  protected:
+    void SetUp() override {
+        int fds[2] = {-1, -1};
+        ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds), 0);
+        m_ours   = CFileDescriptor{fds[0]};
+        m_theirs = CFileDescriptor{fds[1]};
+    }
+
+    template <typename T>
+    static SP<T> makeObject(uint32_t id) {
+        auto object            = makeShared<T>(nullptr);
+        object->m_self         = object;
+        object->m_spec         = makeShared<CProtocolErrorsSpec>();
+        object->m_id           = id;
+        object->m_version      = 3;
+        object->m_protocolName = "protocol";
+        return object;
+    }
+
+    void sendCall(uint32_t object, uint32_t method, const std::vector<uint8_t>& arguments) {
+        std::vector<uint8_t> data = {HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE, HW_MESSAGE_MAGIC_TYPE_OBJECT, 0, 0, 0, 0, HW_MESSAGE_MAGIC_TYPE_UINT, 0, 0, 0, 0};
+        std::memcpy(&data[2], &object, sizeof(object));
+        std::memcpy(&data[7], &method, sizeof(method));
+        data.append_range(arguments);
+        ASSERT_EQ(write(m_theirs.get(), data.data(), data.size()), sc<ssize_t>(data.size()));
+    }
+
+    CFileDescriptor m_ours, m_theirs;
+};
+
+static int  g_calls = 0;
+
+static void onUint(IObject*, uint32_t) {
+    ++g_calls;
+}
+
+TEST_F(CProtocolErrorsTest, SendingToAClosedPeerDoesNotRaiseSigpipe) {
+    auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    auto object = makeObject<CClientObject>(7);
+
+    object->m_client = client;
+    m_theirs.reset();
+    object->call(0, 1u);
+    EXPECT_FALSE(client->dispatchEvents(false));
+}
