@@ -30,8 +30,11 @@ namespace Hyprwire {
         std::vector<uint8_t>      encodeVarInt(size_t num);
 
       private:
-        size_t parseSingleMessage(SSocketRawParsedMessage& data, size_t off, SP<CServerClient> client);
-        size_t parseSingleMessage(SSocketRawParsedMessage& data, size_t off, SP<CClientSocket> client);
+        template <typename T>
+        eMessageParsingResult handleMessages(SSocketRawParsedMessage& data, const SP<T>& client);
+
+        size_t                parseSingleMessage(SSocketRawParsedMessage& raw, SP<CServerClient> client);
+        size_t                parseSingleMessage(SSocketRawParsedMessage& raw, SP<CClientSocket> client);
     };
 
     inline UP<CMessageParser> g_messageParser = makeUnique<CMessageParser>();

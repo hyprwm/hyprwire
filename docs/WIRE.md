@@ -11,7 +11,7 @@ path, or is handed an already connected fd (e.g. one end of a `socketpair()`).
 A few things follow from this:
 - The stream is a sequence of messages sent back-to-back. Messages have no length prefix,
   so a parser has to parse a message to know where the next one begins. A single read may
-  contain many messages.
+  contain many messages, or only a part of one.
 - All fixed-width values are in host byte order, as both ends always live on the same machine.
   The examples in this document assume a little-endian host.
 - File descriptors are passed as `SCM_RIGHTS` ancillary data. See [File descriptors](#file-descriptors).
@@ -294,6 +294,7 @@ Having fewer fds than `FD` arguments, or receiving fds that are not used by any 
 |-----------------------------------------|-----------------------|
 | VLQ length                              | 4 bytes (`2^28 - 1`)  |
 | Array elements                          | 65535                 |
+| Message length                          | 4 MiB                 |
 | Versions in `HANDSHAKE_BEGIN`           | 255                   |
 | Protocols in `HANDSHAKE_PROTOCOLS`      | 2047                  |
 | Fds per message                         | 255                   |

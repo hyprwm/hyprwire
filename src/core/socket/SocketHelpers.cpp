@@ -1,5 +1,6 @@
 #include "SocketHelpers.hpp"
 
+#include "../../helpers/Defines.hpp"
 #include "../../helpers/Log.hpp"
 #include "../../helpers/Memory.hpp"
 #include "../../helpers/Syscalls.hpp"
@@ -8,65 +9,82 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include <array>
+#include <cerrno>
 #include <span>
-#include <mutex>
 
 using namespace Hyprwire;
+using namespace Hyprutils::OS;
 
-SSocketRawParsedMessage Hyprwire::parseFromFd(const Hyprutils::OS::CFileDescriptor& fd) {
-    SSocketRawParsedMessage     message;
-    constexpr size_t            BUFFER_SIZE         = 8192;
-    constexpr size_t            MAX_FDS_PER_MSG     = 255;
-    static uint8_t              buffer[BUFFER_SIZE] = {0};
-    static std::mutex           readMutex; // TODO: make the buffer per-socket and no need for a mtx
+// returns false if the control message is not one of ours
+static bool takeFds(msghdr& msg, std::vector<CFileDescriptor>& fds) {
+    const auto* cmsg = CMSG_FIRSTHDR(&msg);
+    if (!cmsg)
+        return true;
 
-    std::lock_guard<std::mutex> lg(readMutex);
+    if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) {
+        Debug::log(ERR, "protocol error: invalid control message on wire of type {}", cmsg->cmsg_type);
+        return false;
+    }
 
-    ssize_t                     sizeWritten = 0;
+    const auto*  DATA  = rc<const int*>(CMSG_DATA(cmsg));
+    const size_t COUNT = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
 
-    do {
-        // NOLINTNEXTLINE
-        msghdr msg  = {0}; // NOLINTNEXTLINE
-        iovec  io   = {0};
-        io.iov_base = buffer;
-        io.iov_len  = BUFFER_SIZE;
+    for (size_t i = 0; i < COUNT; ++i) {
+        fds.emplace_back(DATA[i]);
+    }
 
-        msg.msg_iov    = &io;
-        msg.msg_iovlen = 1;
+    TRACE(Debug::log(TRACE, "parseFromFd: got {} fds on the control wire", COUNT));
 
-        std::array<uint8_t, CMSG_SPACE(MAX_FDS_PER_MSG * sizeof(int))> controlBuf;
+    // some of them got lost, e.g. because we have too many open
+    if (msg.msg_flags & MSG_CTRUNC) {
+        Debug::log(ERR, "failed to receive all fds of a message");
+        return false;
+    }
 
+    return true;
+}
+
+SSocketRawParsedMessage Hyprwire::parseFromFd(const CFileDescriptor& fd) {
+    constexpr size_t                 BUFFER_SIZE = 8192;
+    constexpr size_t                 MAX_READS   = 8;
+
+    SSocketRawParsedMessage          message;
+    std::array<uint8_t, BUFFER_SIZE> buffer = {};
+
+    for (size_t i = 0; i < MAX_READS; ++i) {
+        alignas(cmsghdr) std::array<uint8_t, CMSG_SPACE(HYPRWIRE_MAX_FDS_PER_MESSAGE * sizeof(int))> controlBuf = {};
+
+        iovec                                                                                        io  = {.iov_base = buffer.data(), .iov_len = buffer.size()};
+        msghdr                                                                                       msg = {};
+
+        msg.msg_iov        = &io;
+        msg.msg_iovlen     = 1;
         msg.msg_control    = controlBuf.data();
         msg.msg_controllen = controlBuf.size();
 
-        sizeWritten = Syscalls::recvmsg(fd.get(), &msg, MSG_CMSG_CLOEXEC);
-        if (sizeWritten < 0)
-            return {.bad = true};
+        const auto SIZE = Syscalls::recvmsg(fd.get(), &msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
 
-        message.data.append_range(std::span<uint8_t>(buffer, sizeWritten));
-
-        // check for control
-        cmsghdr* recvdCmsg = CMSG_FIRSTHDR(&msg);
-        if (!recvdCmsg)
+        if (SIZE < 0 && errno == EINTR)
             continue;
 
-        if (recvdCmsg->cmsg_level != SOL_SOCKET || recvdCmsg->cmsg_type != SCM_RIGHTS) {
-            Debug::log(ERR, "protocol error on fd {}: invalid control message on wire of type {}", fd.get(), recvdCmsg->cmsg_type);
-            return {.bad = true};
+        if (SIZE < 0) {
+            message.bad = errno != EAGAIN && errno != EWOULDBLOCK;
+            break;
         }
 
-        int*   data        = rc<int*>(CMSG_DATA(recvdCmsg));
-        size_t payloadSize = recvdCmsg->cmsg_len - CMSG_LEN(0);
-        size_t numFds      = payloadSize / sizeof(int);
+        message.data.append_range(std::span{buffer}.first(SIZE));
 
-        message.fds.reserve(message.fds.size() + numFds);
-
-        for (size_t i = 0; i < numFds; ++i) {
-            message.fds.emplace_back(data[i]);
+        if (!takeFds(msg, message.fds)) {
+            message.bad = true;
+            break;
         }
 
-        TRACE(Debug::log(TRACE, "parseFromFd: got {} fds on the control wire", numFds));
-    } while (sizeWritten == BUFFER_SIZE);
+        message.closed = SIZE == 0;
+
+        if (sc<size_t>(SIZE) < BUFFER_SIZE)
+            break;
+    }
 
     return message;
 }

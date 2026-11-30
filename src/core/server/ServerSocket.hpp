@@ -33,7 +33,7 @@ namespace Hyprwire {
         bool                                           dispatchNewConnections();
         bool                                           dispatchExistingConnections();
         bool                                           dispatchPending();
-        void                                           dispatchClient(SP<CServerClient> client);
+        bool                                           dispatchClient(SP<CServerClient> client);
         void                                           clearEventFd();
         void                                           clearWakeupFd();
         void                                           clearFd(const Hyprutils::OS::CFileDescriptor& fd);

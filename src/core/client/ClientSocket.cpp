@@ -1,5 +1,6 @@
 #include "ClientSocket.hpp"
 #include "../../helpers/Memory.hpp"
+#include "../../helpers/Defines.hpp"
 #include "../../helpers/Log.hpp"
 #include "../../helpers/Syscalls.hpp"
 #include "../../Macros.hpp"
@@ -170,33 +171,14 @@ bool CClientSocket::dispatchEvents(bool block) {
         return !m_error;
     }
 
-    // dispatch
+    // a server that hung up won't send anything new, so take all that's left
+    const bool HUNG_UP = revents & POLLHUP;
+    do {
+        if (!receive(HUNG_UP))
+            return false;
+    } while (HUNG_UP);
 
-    auto data = parseFromFd(m_fd);
-
-    if (data.bad) {
-        Debug::log(ERR, "fatal: received malformed message from server");
-        disconnectOnError();
-        return false;
-    }
-
-    if (data.data.empty()) {
-        disconnectOnError();
-        return false;
-    }
-
-    const auto RET = g_messageParser->handleMessage(data, self);
-
-    if (RET != MESSAGE_PARSED_OK) {
-        Debug::log(ERR, "fatal: failed to handle message on wire");
-        disconnectOnError();
-        return false;
-    }
-
-    if (m_error)
-        return false;
-
-    if (revents & (POLLHUP | POLLERR | POLLNVAL)) {
+    if (revents & (POLLERR | POLLNVAL)) {
         disconnectOnError();
         return false;
     }
@@ -221,8 +203,39 @@ bool CClientSocket::dispatchEvents(bool block) {
     return !m_error;
 }
 
+bool CClientSocket::receive(bool hungUp) {
+    auto data = parseFromFd(m_fd);
+
+    if (data.bad) {
+        Debug::log(ERR, "fatal: received malformed message from server");
+        disconnectOnError();
+        return false;
+    }
+
+    if (data.data.empty() && (data.closed || hungUp)) {
+        disconnectOnError();
+        return false;
+    }
+
+    const auto RET = g_messageParser->handleMessage(data, m_self.lock());
+
+    if (RET != MESSAGE_PARSED_OK) {
+        Debug::log(ERR, "fatal: failed to handle message on wire");
+        disconnectOnError();
+        return false;
+    }
+
+    return !m_error;
+}
+
 void CClientSocket::sendMessage(const IMessage& message) {
     TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> {}", m_fd.get(), steadyMillis(), message.parseData()));
+
+    if (message.m_data.size() > HYPRWIRE_MAX_MESSAGE_LENGTH) {
+        Debug::log(ERR, "[{} @ {:.3f}] Error: refusing to send a message of {} bytes, max is {}", m_fd.get(), steadyMillis(), message.m_data.size(), HYPRWIRE_MAX_MESSAGE_LENGTH);
+        m_error = true;
+        return;
+    }
 
     // NOLINTNEXTLINE
     msghdr      msg = {0}; // NOLINTNEXTLINE
