@@ -190,3 +190,23 @@ TEST_F(CProtocolErrorsTest, SendingToAClosedPeerDoesNotRaiseSigpipe) {
     object->call(0, 1u);
     EXPECT_FALSE(client->dispatchEvents(false));
 }
+
+TEST_F(CProtocolErrorsTest, DestroyHandlersOfOrphansCanAddObjects) {
+    auto   client    = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    size_t destroyed = 0;
+
+    for (uint32_t id = 1; id <= 8; ++id) {
+        auto object = makeObject<CClientObject>(id);
+        object->setOnDestroy([&] {
+            ++destroyed;
+            for (size_t i = 0; i < 64; ++i) {
+                client->m_objects.emplace_back(makeObject<CClientObject>(0));
+            }
+        });
+        client->m_objects.emplace_back(std::move(object));
+    }
+
+    client->collectOrphanedObjects();
+    EXPECT_EQ(destroyed, 8u);
+    EXPECT_EQ(client->m_objects.size(), 8u * 64);
+}
