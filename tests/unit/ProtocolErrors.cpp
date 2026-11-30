@@ -108,6 +108,18 @@ static void onUint(IObject*, uint32_t) {
     ++g_calls;
 }
 
+TEST_F(CProtocolErrorsTest, ErrorOnAnObjectOfAGoneClientIsHarmless) {
+    auto object = makeObject<CServerObject>(7);
+
+    {
+        auto client      = makeShared<CServerClient>(m_ours.take());
+        object->m_client = client;
+    }
+
+    object->error(1, "too late");
+    EXPECT_EQ(object->client(), nullptr);
+}
+
 TEST_F(CProtocolErrorsTest, SendingToAClosedPeerDoesNotRaiseSigpipe) {
     auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
     auto object = makeObject<CClientObject>(7);
