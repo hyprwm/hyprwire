@@ -68,6 +68,10 @@ set_target_properties(hyprwire PROPERTIES VERSION ${HYPRWIRE_VERSION} SOVERSION
                                                                       3)
 target_link_libraries(hyprwire PkgConfig::deps)
 
+# Bind our own calls to our own functions. Otherwise a host exporting a symbol
+# with the same name would interpose it.
+target_link_options(hyprwire PRIVATE -Wl,-Bsymbolic-functions)
+
 check_include_file("sys/timerfd.h" HAS_TIMERFD)
 pkg_check_modules(epoll IMPORTED_TARGET epoll-shim)
 if(NOT HAS_TIMERFD AND epoll_FOUND)
@@ -155,7 +159,7 @@ if(BUILD_TESTING)
 
   target_compile_options(hyprwire_tests PRIVATE --coverage -fsanitize=address)
   target_link_options(hyprwire_tests PRIVATE --coverage)
-  
+
   target_include_directories(
     hyprwire_tests
     PUBLIC "./include"
