@@ -5,6 +5,7 @@
 #include "../message/messages/NewObject.hpp"
 #include "../message/messages/GenericProtocolMessage.hpp"
 #include "../message/messages/FatalProtocolError.hpp"
+#include "../message/messages/ObjectDestroyed.hpp"
 #include "../../helpers/Defines.hpp"
 #include "../../helpers/Log.hpp"
 #include "../../Macros.hpp"
@@ -243,9 +244,12 @@ SP<CServerObject> CServerClient::createObject(const std::string& protocol, const
     return obj;
 }
 
-void CServerClient::destroyObject(uint32_t id) {
+void CServerClient::destroyObject(uint32_t id, bool acknowledge) {
     // destroyed last, as that might run user code that modifies m_objects
     const auto OBJECT = m_objects.extract(id);
+
+    if (acknowledge && !OBJECT.empty() && m_version >= HYPRWIRE_PROTOCOL_VER_DESTROY_ACK)
+        sendMessage(CObjectDestroyedMessage(id));
 }
 
 // the ones we destroyed were only kept for calls that were still in flight

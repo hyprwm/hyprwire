@@ -18,6 +18,7 @@
 #include "messages/FatalProtocolError.hpp"
 #include "messages/RoundtripDone.hpp"
 #include "messages/RoundtripRequest.hpp"
+#include "messages/ObjectDestroyed.hpp"
 
 #include <hyprwire/core/implementation/ServerImpl.hpp>
 #include <hyprwire/core/implementation/Spec.hpp>
@@ -75,7 +76,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CServ
             }
             TRACE(Debug::log(TRACE, "[{} @ {:.3f}] <- {}", client->m_fd.get(), steadyMillis(), msg.parseData()));
             client->dispatchFirstPoll();
-            client->sendMessage(CHandshakeBeginMessage(std::vector<uint32_t>{HYPRWIRE_PROTOCOL_VER}));
+            client->sendMessage(CHandshakeBeginMessage(std::vector<uint32_t>{HYPRWIRE_PROTOCOL_VER_MIN, HYPRWIRE_PROTOCOL_VER}));
             return msg.m_len;
         }
         case HW_MESSAGE_TYPE_HANDSHAKE_BEGIN: {
@@ -90,7 +91,7 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CServ
                 return 0;
             }
 
-            if (!client->m_firstPollDone || msg.m_version != HYPRWIRE_PROTOCOL_VER) {
+            if (!client->m_firstPollDone || msg.m_version < HYPRWIRE_PROTOCOL_VER_MIN || msg.m_version > HYPRWIRE_PROTOCOL_VER) {
                 client->m_error = true;
                 Debug::log(ERR, "client at fd {} core protocol error: version negotiation failed", client->m_fd.get());
                 return 0;
@@ -174,6 +175,11 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CServ
             Debug::log(ERR, "client at fd {} core protocol error: invalid message recvd (HW_MESSAGE_TYPE_ROUNDTRIP_DONE)", client->m_fd.get());
             return 0;
         }
+        case HW_MESSAGE_TYPE_OBJECT_DESTROYED: {
+            client->m_error = true;
+            Debug::log(ERR, "client at fd {} core protocol error: invalid message recvd (HW_MESSAGE_TYPE_OBJECT_DESTROYED)", client->m_fd.get());
+            return 0;
+        }
         case HW_MESSAGE_TYPE_INVALID: break;
     }
 
@@ -199,15 +205,22 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CClie
                 return 0;
             }
 
-            if (!std::ranges::contains(msg.m_versionsSupported, HYPRWIRE_PROTOCOL_VER)) {
+            // pick the newest version we both support
+            uint32_t version = 0;
+            for (const auto& v : msg.m_versionsSupported) {
+                if (v >= HYPRWIRE_PROTOCOL_VER_MIN && v <= HYPRWIRE_PROTOCOL_VER)
+                    version = std::max(version, v);
+            }
+
+            if (!version) {
                 Debug::log(ERR, "server at fd {} core protocol error: version negotiation failed", client->m_fd.get());
                 return 0;
             }
 
             TRACE(Debug::log(TRACE, "[{} @ {:.3f}] <- {}", client->m_fd.get(), steadyMillis(), msg.parseData()));
 
-            // version supported: let's select it
-            client->sendMessage(CHandshakeAckMessage(HYPRWIRE_PROTOCOL_VER));
+            client->m_version = version;
+            client->sendMessage(CHandshakeAckMessage(version));
 
             return msg.m_len;
         }
@@ -288,6 +301,19 @@ size_t CMessageParser::parseSingleMessage(SSocketRawParsedMessage& raw, SP<CClie
             TRACE(Debug::log(TRACE, "[{} @ {:.3f}] <- {}", client->m_fd.get(), steadyMillis(), msg.parseData()));
 
             client->m_lastAckdRoundtripSeq = msg.m_seq;
+
+            return msg.m_len;
+        }
+        case HW_MESSAGE_TYPE_OBJECT_DESTROYED: {
+            auto msg = CObjectDestroyedMessage(data, 0);
+            if (!msg.m_len) {
+                Debug::log(ERR, "server at fd {} core protocol error: malformed message recvd (HW_MESSAGE_TYPE_OBJECT_DESTROYED)", client->m_fd.get());
+                return 0;
+            }
+
+            TRACE(Debug::log(TRACE, "[{} @ {:.3f}] <- {}", client->m_fd.get(), steadyMillis(), msg.parseData()));
+
+            client->onObjectDestroyed(msg.m_id);
 
             return msg.m_len;
         }

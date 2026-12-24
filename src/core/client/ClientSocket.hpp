@@ -46,6 +46,8 @@ namespace Hyprwire {
         void                                           onSeq(uint32_t seq, uint32_t id);
         void                                           onGeneric(CGenericProtocolMessage& msg);
         void                                           destroyObject(uint32_t id);
+        void                                           onObjectDestroyed(uint32_t id);
+        bool                                           supportsDestroyAck() const;
         void                                           collectOrphanedObjects();
         SP<CClientObject>                              makeObject(const std::string& protocolName, const std::string& objectName, uint32_t version, uint32_t seq);
         void                                           waitForObject(SP<IWireObject>);
@@ -71,7 +73,8 @@ namespace Hyprwire {
         std::chrono::steady_clock::time_point m_handshakeBegin;
 
         WP<CClientSocket>                     m_self;
-        uint32_t                              m_seq = 0;
+        uint32_t                              m_seq     = 0;
+        uint32_t                              m_version = 0; // wire version
 
         uint32_t                              m_lastAckdRoundtripSeq = 0;
         uint32_t                              m_lastSentRoundtripSeq = 0;

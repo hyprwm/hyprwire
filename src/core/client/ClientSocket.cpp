@@ -458,6 +458,24 @@ void CClientSocket::destroyObject(uint32_t id) {
     std::erase_if(m_objects, [id](const auto& obj) { return obj && obj->m_id == id; });
 }
 
+void CClientSocket::onObjectDestroyed(uint32_t id) {
+    const auto OBJECT = std::ranges::find_if(m_objects, [id](const auto& obj) { return obj && obj->m_id == id; });
+
+    if (!supportsDestroyAck() || OBJECT == m_objects.end() || !(*OBJECT)->m_destroyed) {
+        Debug::log(ERR, "[{} @ {:.3f}] -> Server confirmed the destruction of object {}, which we did not destroy", m_fd.get(), steadyMillis(), id);
+        disconnectOnError();
+        return;
+    }
+
+    // destroyed last, as that might run user code that modifies m_objects
+    const auto DESTROYED = *OBJECT;
+    m_objects.erase(OBJECT);
+}
+
+bool CClientSocket::supportsDestroyAck() const {
+    return m_version >= HYPRWIRE_PROTOCOL_VER_DESTROY_ACK;
+}
+
 void CClientSocket::collectOrphanedObjects() {
     // destroyed last, as that might run user code that modifies m_objects
     std::vector<SP<CClientObject>> orphaned;
@@ -473,10 +491,22 @@ void CClientSocket::collectOrphanedObjects() {
         if (!obj->m_destroyed && !obj->autoDestructor())
             return false;
 
+        // the server confirms when it's gone, until then events for it are ignored
+        if (supportsDestroyAck()) {
+            if (!obj->m_destroyed)
+                orphaned.emplace_back(obj);
+            return false;
+        }
+
         TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Cleaning up orphaned object {}", m_fd.get(), steadyMillis(), obj->m_id));
         orphaned.emplace_back(obj);
         return true;
     });
+
+    for (const auto& obj : orphaned) {
+        if (const auto DESTRUCTOR = obj->autoDestructor(); DESTRUCTOR && !obj->m_destroyed)
+            obj->call(*DESTRUCTOR);
+    }
 }
 
 SP<IObject> CClientSocket::objectForId(uint32_t id) {

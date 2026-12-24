@@ -17,6 +17,7 @@ static bool validType(uint8_t type) {
         case HW_MESSAGE_TYPE_FATAL_PROTOCOL_ERROR:
         case HW_MESSAGE_TYPE_ROUNDTRIP_REQUEST:
         case HW_MESSAGE_TYPE_ROUNDTRIP_DONE:
+        case HW_MESSAGE_TYPE_OBJECT_DESTROYED:
         case HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE: return true;
         case HW_MESSAGE_TYPE_INVALID: break;
     }

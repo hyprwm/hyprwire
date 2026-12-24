@@ -8,12 +8,16 @@
 #include "core/client/ClientSocket.hpp"
 #include "core/message/MessageType.hpp"
 #include "core/message/messages/HandshakeAck.hpp"
+#include "core/message/messages/HandshakeBegin.hpp"
 #include "core/message/messages/Hello.hpp"
+#include "core/message/messages/ObjectDestroyed.hpp"
 #include "core/server/ServerClient.hpp"
 #include "core/server/ServerObject.hpp"
 #include "core/server/ServerSocket.hpp"
 
+#include <array>
 #include <cstring>
+#include <tuple>
 
 #include <sys/socket.h>
 #include <unistd.h>
@@ -235,11 +239,13 @@ TEST_F(CProtocolErrorsTest, OrphansWithoutADestructorKeepReceivingEvents) {
 TEST_F(CProtocolErrorsTest, HandshakesNeedASupportedVersion) {
     const auto HELLO = CHelloMessage().m_data;
 
-    for (const auto& [messages, valid] : std::vector<std::pair<std::vector<std::vector<uint8_t>>, bool>>{
-             {{HELLO, CHandshakeAckMessage(1).m_data}, true},
-             {{HELLO, CHandshakeAckMessage(0).m_data}, false},
-             {{HELLO, CHandshakeAckMessage(2).m_data}, false},
-             {{CHandshakeAckMessage(1).m_data}, false},
+    // version 0 means the handshake must fail
+    for (const auto& [messages, version] : std::vector<std::pair<std::vector<std::vector<uint8_t>>, uint32_t>>{
+             {{HELLO, CHandshakeAckMessage(1).m_data}, 1},
+             {{HELLO, CHandshakeAckMessage(2).m_data}, 2},
+             {{HELLO, CHandshakeAckMessage(0).m_data}, 0},
+             {{HELLO, CHandshakeAckMessage(3).m_data}, 0},
+             {{CHandshakeAckMessage(1).m_data}, 0},
          }) {
         SetUp();
         auto server = IServerSocket::open();
@@ -250,7 +256,115 @@ TEST_F(CProtocolErrorsTest, HandshakesNeedASupportedVersion) {
         }
 
         server->dispatchEvents(false);
-        EXPECT_EQ(client->m_error, !valid);
-        EXPECT_EQ(client->m_version, valid ? 1u : 0u);
+        EXPECT_EQ(client->m_error, version == 0);
+        EXPECT_EQ(client->m_version, version);
+    }
+}
+
+TEST_F(CProtocolErrorsTest, ClientsPickTheNewestSupportedVersion) {
+    // version 0 means the handshake must fail
+    for (const auto& [offered, version] : std::vector<std::pair<std::vector<uint32_t>, uint32_t>>{
+             {{1}, 1},
+             {{1, 2}, 2},
+             {{2, 1, 3}, 2},
+             {{3}, 0},
+         }) {
+        SetUp();
+        auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+
+        const auto BEGIN = CHandshakeBeginMessage(offered).m_data;
+        ASSERT_EQ(write(m_theirs.get(), BEGIN.data(), BEGIN.size()), sc<ssize_t>(BEGIN.size()));
+
+        EXPECT_EQ(client->dispatchEvents(false), version != 0);
+        EXPECT_EQ(client->m_version, version);
+    }
+}
+
+TEST_F(CProtocolErrorsTest, DestructionIsOnlyConfirmedForObjectsTheClientDestroyed) {
+    // version 1 has no confirmations at all
+    for (const auto& [version, destroyed, valid] : std::vector<std::tuple<uint32_t, bool, bool>>{
+             {2, true, true},
+             {2, false, false},
+             {1, true, false},
+         }) {
+        SetUp();
+        auto client         = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+        auto object         = makeObject<CClientObject>(7);
+        object->m_client    = client;
+        object->m_destroyed = destroyed;
+        client->m_version   = version;
+        client->m_objects.emplace_back(object);
+
+        const auto ACK = CObjectDestroyedMessage(7).m_data;
+        ASSERT_EQ(write(m_theirs.get(), ACK.data(), ACK.size()), sc<ssize_t>(ACK.size()));
+
+        EXPECT_EQ(client->dispatchEvents(false), valid);
+        EXPECT_EQ(client->m_objects.empty(), valid);
+    }
+}
+
+TEST_F(CProtocolErrorsTest, DestroyedObjectsIgnoreEventsUntilConfirmed) {
+    auto client         = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    auto object         = makeObject<CClientObject>(7);
+    object->m_client    = client;
+    client->m_version   = 2;
+    object->listen(0, rc<void*>(onUint));
+    client->m_objects.emplace_back(object);
+    g_calls = 0;
+
+    object->m_destroyed = true;
+    object.reset();
+
+    // the server sent this before it learned about the destruction
+    sendCall(7, 0, {HW_MESSAGE_MAGIC_TYPE_UINT, 1, 0, 0, 0, HW_MESSAGE_MAGIC_END});
+    EXPECT_TRUE(client->dispatchEvents(false));
+    EXPECT_EQ(g_calls, 0);
+    EXPECT_EQ(client->m_objects.size(), 1u);
+
+    const auto ACK = CObjectDestroyedMessage(7).m_data;
+    ASSERT_EQ(write(m_theirs.get(), ACK.data(), ACK.size()), sc<ssize_t>(ACK.size()));
+    EXPECT_TRUE(client->dispatchEvents(false));
+    EXPECT_TRUE(client->m_objects.empty());
+}
+
+TEST_F(CProtocolErrorsTest, ServerDestructorReleasesADestroyedObject) {
+    auto client         = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    auto object         = makeObject<CClientObject>(7);
+    object->m_client    = client;
+    object->m_destroyed = true;
+    client->m_version   = 2;
+    client->m_objects.emplace_back(std::move(object));
+
+    // both sides destroyed it at once, so no confirmation follows
+    sendCall(7, 1, {HW_MESSAGE_MAGIC_END});
+    EXPECT_TRUE(client->dispatchEvents(false));
+    EXPECT_TRUE(client->m_objects.empty());
+}
+
+TEST_F(CProtocolErrorsTest, ServerConfirmsDestructorsOnlyOnVersion2) {
+    for (const uint32_t version : {1u, 2u}) {
+        SetUp();
+        auto server       = IServerSocket::open();
+        auto client       = reinterpretPointerCast<CServerClient>(server->addClient(m_ours.take()));
+        client->m_version = version;
+
+        auto object      = makeObject<CServerObject>(7);
+        object->m_client = client;
+        client->m_objects.emplace(7, object);
+
+        client->destroyObject(7, true);
+        EXPECT_FALSE(client->m_objects.contains(7));
+
+        // nothing else was sent to it
+        std::array<uint8_t, 16> buf{};
+        const auto              READ = recv(m_theirs.get(), buf.data(), buf.size(), MSG_DONTWAIT);
+        if (version == 1) {
+            EXPECT_EQ(READ, -1);
+            continue;
+        }
+
+        const auto ACK = CObjectDestroyedMessage(7).m_data;
+        ASSERT_EQ(READ, sc<ssize_t>(ACK.size()));
+        EXPECT_TRUE(std::equal(ACK.begin(), ACK.end(), buf.begin()));
     }
 }

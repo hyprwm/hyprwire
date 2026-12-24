@@ -94,6 +94,7 @@ The message codes are defined in [src/core/message/MessageType.hpp](../src/core/
 | `0x0C` | `FATAL_PROTOCOL_ERROR`     | S → C     | `UINT` object ID, `UINT` error ID, `VARCHAR` error message |
 | `0x0D` | `ROUNDTRIP_REQUEST`        | C → S     | `UINT` seq                                                 |
 | `0x0E` | `ROUNDTRIP_DONE`           | S → C     | `UINT` seq                                                 |
+| `0x0F` | `OBJECT_DESTROYED`         | S → C     | `UINT` object ID. Wire version 2+                          |
 | `0x64` | `GENERIC_PROTOCOL_MESSAGE` | both      | `OBJECT` object ID, `UINT` method ID, `...`                |
 
 Each code has a hard-defined content. For messages with a `...` at the end, the message should be read until
@@ -126,10 +127,12 @@ Establishing a connection is initiated by the client. The client must send `SUP`
 parameter, a string of `"VAX"`. That's because I am a selfish asshole.
 
 The server must respond with `HANDSHAKE_BEGIN`, with an array of `uint`s describing versions of the wire protocol
-it supports. Currently, that's just `[1]`.
+it supports. Currently, that's `[1, 2]`.
 
-The client must send `HANDSHAKE_ACK` with the chosen version, that is `1`. If the client supports none of
-the offered versions, it must disconnect.
+The client must send `HANDSHAKE_ACK` with the chosen version, which should be the newest one it supports. If the client
+supports none of the offered versions, it must disconnect.
+
+Version 2 only adds `OBJECT_DESTROYED`, see [Destroying objects](#destroying-objects). It must not be sent on a version 1 connection.
 
 The server must reply with `HANDSHAKE_PROTOCOLS`. This contains an array of strings with the protocols
 exposed to this client. For example, if the server supports `my_protocol` at revision 2, and `my_other_protocol` at revision 1,
@@ -148,8 +151,8 @@ A full exchange, followed by a bind of `my_protocol` at version 1:
 
 ```
 C → S  SUP                  01 20 03 "VAX" 00
-S → C  HANDSHAKE_BEGIN      02 21 10 01 [01 00 00 00] 00
-C → S  HANDSHAKE_ACK        03 10 [01 00 00 00] 00
+S → C  HANDSHAKE_BEGIN      02 21 10 02 [01 00 00 00] [02 00 00 00] 00
+C → S  HANDSHAKE_ACK        03 10 [02 00 00 00] 00
 S → C  HANDSHAKE_PROTOCOLS  04 21 20 01 0D "my_protocol@1" 00
 C → S  BIND_PROTOCOL        0A 10 [01 00 00 00] 20 0B "my_protocol" 10 [01 00 00 00] 00
 S → C  NEW_OBJECT           0B 10 [01 00 00 00] 10 [01 00 00 00] 00
@@ -269,12 +272,18 @@ and sends them once the ID is known.
 
 ### Destroying objects
 
-If a method is a destructor in the XML, calling the method must destroy the object on both sides, and
-any subsequent calls to the ID must raise a protocol error, unless the ID has already been reassigned to a new
-object. There is no acknowledgement. Destructors can go in either direction.
+If a method is a destructor in the XML, calling the method must destroy the object on both sides. Destructors can
+go in either direction. Once a side has called or received a destructor, it must not send anything to that object anymore.
 
-If the server is the one to call a destructor, the client might have already sent more calls to that object.
-The server must ignore those, instead of raising a protocol error.
+The other side might have already sent more messages to that object. Those must be ignored, instead of raising
+a protocol error. That's also the case for a destructor: if both sides call one at the same time, each of them
+ignores the other one.
+
+On wire version 2+, after the server receives a destructor called by the client on an object that it has not destroyed
+itself, it sends `OBJECT_DESTROYED` with the object's ID. Only after that can the client be sure nothing more will arrive
+for that ID, and forget it. Receiving `OBJECT_DESTROYED` for an object the client did not destroy is a protocol error.
+
+On version 1, there is no such confirmation, so the client cannot tell when it's safe to forget an object it destroyed.
 
 When a client disconnects, all of its objects are destroyed.
 

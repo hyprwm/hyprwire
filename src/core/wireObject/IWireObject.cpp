@@ -25,7 +25,8 @@ using namespace Hyprutils::OS;
 using namespace Hyprutils::Utils;
 
 namespace {
-    void destroyIfNeeded(Hyprwire::IWireObject* obj, const Hyprwire::SMethod& method) {
+    // acknowledge: whether the client has to be told that the object is gone
+    void destroyIfNeeded(Hyprwire::IWireObject* obj, const Hyprwire::SMethod& method, bool acknowledge = true) {
         if (!method.isDestructor)
             return;
 
@@ -38,7 +39,7 @@ namespace {
         if (obj->server()) {
             auto serverObj = reinterpret_cast<Hyprwire::CServerObject*>(obj);
             if (serverObj->m_client)
-                serverObj->m_client->destroyObject(id);
+                serverObj->m_client->destroyObject(id, acknowledge);
             return;
         }
 
@@ -70,6 +71,12 @@ static size_t validatedStringLength(const std::span<const uint8_t>& data) {
 IWireObject::~IWireObject() = default;
 
 uint32_t IWireObject::call(uint32_t id, ...) {
+    // the peer forgets about it, or already has
+    if (m_destroyed) {
+        TRACE(Debug::log(TRACE, "ignoring call of method {} on destroyed object {}", id, m_id));
+        return 0;
+    }
+
     const auto METHODS = methodsOut();
     if (METHODS.size() <= id) {
         const auto MSG = std::format("core protocol error: invalid method {} for object {}", id, m_id);
@@ -286,13 +293,19 @@ void IWireObject::rejectCall(const std::string& reason) {
 }
 
 void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std::vector<CFileDescriptor> fds) {
-    // requests might still be in flight when the server destroys an object
-    if (m_destroyed && server()) {
-        TRACE(Debug::log(TRACE, "bad: ignoring method {} called on destroyed object {}", id, m_id));
+    const auto METHODS = methodsIn();
+
+    // messages might still be in flight when the other side learns that an object is destroyed
+    if (m_destroyed) {
+        TRACE(Debug::log(TRACE, "ignoring method {} called on destroyed object {}", id, m_id));
+
+        // both sides are done with it, there is nothing to acknowledge
+        if (METHODS.size() > id)
+            destroyIfNeeded(this, METHODS.at(id), false);
+
         return;
     }
 
-    const auto METHODS = methodsIn();
     if (METHODS.size() <= id) {
         rejectCall(std::format("invalid method {} for object {}", id, m_id));
         return;
