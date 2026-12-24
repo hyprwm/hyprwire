@@ -272,8 +272,9 @@ which has no other arguments, on object `1` with seq `2`:
 The new object belongs to the same protocol, and has the same version, as the object the method was called on.
 
 Only the client can call methods that create objects. Until the client receives the `NEW_OBJECT`, it does not
-know the ID of the new object, and must not send any messages to it. The reference client queues such messages,
-and sends them once the ID is known.
+know the ID of the new object, and must not send any messages to it, or pass it as an argument. The reference client
+queues such messages, and sends them once the ID is known. Messages called after a queued one are queued as well,
+so they are still sent in the order they were called in.
 
 ### Destroying objects
 

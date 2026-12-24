@@ -8,6 +8,7 @@
 
 #include <hyprwire/core/types/MessageMagic.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -84,6 +85,10 @@ namespace {
             }
 
             return nullptr;
+        }
+
+        bool onConnection(IWireObject* object) override {
+            return std::ranges::any_of(m_connection, [object](const auto& other) { return other.get() == object; });
         }
 
       public:

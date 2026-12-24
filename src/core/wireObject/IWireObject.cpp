@@ -70,10 +70,10 @@ static size_t validatedStringLength(const std::span<const uint8_t>& data) {
 
 IWireObject::~IWireObject() = default;
 
-std::optional<uint32_t> IWireObject::sendableObjectId(IObject* object, const SObjectArgument& arg) {
+std::optional<IWireObject*> IWireObject::sendableObject(IObject* object, const SObjectArgument& arg) {
     if (!object) {
         if (arg.allowNull)
-            return 0;
+            return nullptr;
 
         Debug::log(ERR, "object {}: null passed for an object argument of type {} that can't be null", m_id, arg.interface);
         return std::nullopt;
@@ -86,12 +86,7 @@ std::optional<uint32_t> IWireObject::sendableObjectId(IObject* object, const SOb
         return std::nullopt;
     }
 
-    if (!WIRE->m_id) {
-        Debug::log(ERR, "object {}: object passed as an argument is not confirmed by the server yet", m_id);
-        return std::nullopt;
-    }
-
-    if (objectById(WIRE->m_id).get() != WIRE) {
+    if (!onConnection(WIRE)) {
         Debug::log(ERR, "object {}: object {} passed as an argument belongs to a different connection", m_id, WIRE->m_id);
         return std::nullopt;
     }
@@ -101,7 +96,7 @@ std::optional<uint32_t> IWireObject::sendableObjectId(IObject* object, const SOb
         return std::nullopt;
     }
 
-    return WIRE->m_id;
+    return WIRE;
 }
 
 IWireObject::eReceivedObject IWireObject::receivedObject(uint32_t id, const SObjectArgument& arg, SP<IWireObject>& object, std::string& error) {
@@ -205,7 +200,20 @@ uint32_t IWireObject::call(uint32_t id, ...) {
         returnSeq = selfClient->m_client->m_seq;
     }
 
-    size_t objectNo = 0;
+    size_t                         objectNo = 0;
+    std::vector<SObjectDependency> dependencies;
+
+    // writes the id of an object argument, which might not be known yet
+    const auto writeObject = [&](IWireObject* object) {
+        data.resize(data.size() + 4);
+
+        const uint32_t ID = object ? object->m_id : 0;
+        std::memcpy(&data[data.size() - 4], &ID, sizeof(ID));
+
+        if (object && !ID)
+            dependencies.emplace_back(SObjectDependency{.seq = object->m_seq, .offset = data.size() - 4});
+    };
+
     for (size_t i = 0; i < params.size(); ++i) {
         switch (sc<eMessageMagic>(params.at(i))) {
             case HW_MESSAGE_MAGIC_TYPE_UINT: {
@@ -230,13 +238,12 @@ uint32_t IWireObject::call(uint32_t id, ...) {
                     return 0;
                 }
 
-                const auto OBJECT_ID = sendableObjectId(va_arg(va, IObject*), method.objectArgs.at(objectNo++));
-                if (!OBJECT_ID)
+                const auto OBJECT = sendableObject(va_arg(va, IObject*), method.objectArgs.at(objectNo++));
+                if (!OBJECT)
                     return 0;
 
                 data.emplace_back(HW_MESSAGE_MAGIC_TYPE_OBJECT);
-                data.resize(data.size() + 4);
-                std::memcpy(&data[data.size() - 4], &*OBJECT_ID, sizeof(uint32_t));
+                writeObject(*OBJECT);
                 break;
             }
 
@@ -291,12 +298,11 @@ uint32_t IWireObject::call(uint32_t id, ...) {
 
                         const auto& ARG = method.objectArgs.at(objectNo++);
                         for (size_t j = 0; j < arrayLen; ++j) {
-                            const auto OBJECT_ID = sendableObjectId(rc<IObject**>(arrayData)[j], ARG);
-                            if (!OBJECT_ID)
+                            const auto OBJECT = sendableObject(rc<IObject**>(arrayData)[j], ARG);
+                            if (!OBJECT)
                                 return 0;
 
-                            data.resize(data.size() + 4);
-                            std::memcpy(&data[data.size() - 4], &*OBJECT_ID, sizeof(uint32_t));
+                            writeObject(*OBJECT);
                         }
                         break;
                     }
@@ -347,30 +353,26 @@ uint32_t IWireObject::call(uint32_t id, ...) {
     if (method.isDestructor)
         m_destroyed = true;
 
-    auto msg = CGenericProtocolMessage(std::move(data), std::move(fds));
+    auto msg           = CGenericProtocolMessage(std::move(data), std::move(fds));
+    msg.m_dependencies = std::move(dependencies);
 
-    if (!m_id && !server()) {
-        auto selfClient = reinterpretPointerCast<CClientObject>(m_self.lock());
+    // we don't know our own id yet either
+    if (!m_id && !server())
+        msg.m_dependencies.emplace_back(SObjectDependency{.seq = m_seq, .offset = CGenericProtocolMessage::OBJECT_ID_OFFSET});
 
-        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -- call: waiting on object of type {}", selfClient->m_client->m_fd.get(), steadyMillis(), method.returnsType));
+    sendCall(std::move(msg));
 
-        msg.m_dependsOnSeq = m_seq;
-        selfClient->m_client->m_pendingOutgoing.emplace_back(std::move(msg));
-        if (returnSeq) {
-            selfClient->m_client->makeObject(m_protocolName, method.returnsType, m_version, returnSeq);
-            return returnSeq;
-        }
-    } else {
-        sendMessage(msg);
-        if (returnSeq) {
-            // we are a client
-            auto selfClient = reinterpretPointerCast<CClientObject>(m_self.lock());
-            selfClient->m_client->makeObject(m_protocolName, method.returnsType, m_version, returnSeq);
-            return returnSeq;
-        }
-    }
+    if (!returnSeq)
+        return 0;
 
-    return 0;
+    // we are a client
+    auto selfClient = reinterpretPointerCast<CClientObject>(m_self.lock());
+    selfClient->m_client->makeObject(m_protocolName, method.returnsType, m_version, returnSeq);
+    return returnSeq;
+}
+
+void IWireObject::sendCall(CGenericProtocolMessage&& msg) {
+    sendMessage(msg);
 }
 
 void IWireObject::listen(uint32_t id, void* fn) {

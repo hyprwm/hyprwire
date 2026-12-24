@@ -6,6 +6,7 @@
 #include "core/wireObject/IWireObject.hpp"
 
 #include <functional>
+#include <string>
 #include <vector>
 
 #include <sys/socket.h>
@@ -56,12 +57,17 @@ class CGeneratedObjectsTest : public testing::Test {
     SP<CCMyManagerV1Object>            m_clientManager;
     std::vector<SP<CMyObjectV1Object>> m_serverObjects;
 
+    // text messages the server got from any object, in order
+    std::vector<std::string> m_messages;
+
   private:
     void onBind(SP<IObject> object) {
         m_serverManager = makeShared<CMyManagerV1Object>(std::move(object));
+        m_serverManager->setSendMessage([this](const char* message) { m_messages.emplace_back(message); });
         m_serverManager->setMakeObject([this](uint32_t seq) {
             const auto MANAGER = m_serverManager->getObject();
-            m_serverObjects.emplace_back(makeShared<CMyObjectV1Object>(m_server->createObject(MANAGER->client(), MANAGER, CMyObjectV1Object::name(), seq)));
+            auto&      object  = m_serverObjects.emplace_back(makeShared<CMyObjectV1Object>(m_server->createObject(MANAGER->client(), MANAGER, CMyObjectV1Object::name(), seq)));
+            object->setSendMessage([this](const char* message) { m_messages.emplace_back(message); });
         });
     }
 };
@@ -112,4 +118,32 @@ TEST_F(CGeneratedObjectsTest, ObjectsThatCantBeNullArentSent) {
 
     EXPECT_EQ(calls, 0u);
     EXPECT_TRUE(m_client->dispatchEvents(false));
+}
+
+TEST_F(CGeneratedObjectsTest, ObjectsCanBeSentBeforeTheServerConfirmsThem) {
+    const auto               CONFIRMED = makeObject();
+    const auto               PENDING   = m_clientManager->sendMakeObject();
+
+    SP<IObject>              received;
+    std::vector<SP<IObject>> receivedArray;
+    m_serverManager->setSendObject([&](const SP<IObject>& object) { received = object; });
+    m_serverManager->setSendObjectArray([&](const std::vector<SP<IObject>>& objects) { receivedArray = objects; });
+
+    m_clientManager->sendSendObject(PENDING);
+    m_clientManager->sendSendObjectArray({PENDING, CONFIRMED});
+
+    ASSERT_TRUE(pumpUntil([&] { return received && !receivedArray.empty(); }));
+    ASSERT_EQ(m_serverObjects.size(), 2u);
+    EXPECT_EQ(received, m_serverObjects.at(1)->getObject());
+    EXPECT_EQ(receivedArray, (std::vector<SP<IObject>>{m_serverObjects.at(1)->getObject(), m_serverObjects.at(0)->getObject()}));
+}
+
+TEST_F(CGeneratedObjectsTest, CallsDontOvertakeCallsWaitingForObjects) {
+    CCMyObjectV1Object pending{m_clientManager->sendMakeObject()};
+
+    pending.sendSendMessage("first");
+    m_clientManager->sendSendMessage("second");
+
+    ASSERT_TRUE(pumpUntil([&] { return m_messages.size() == 2; }));
+    EXPECT_EQ(m_messages, (std::vector<std::string>{"first", "second"}));
 }

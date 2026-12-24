@@ -49,6 +49,7 @@ namespace Hyprwire {
         void                                           onObjectDestroyed(uint32_t id);
         bool                                           supportsDestroyAck() const;
         void                                           collectOrphanedObjects();
+        void                                           flushPendingOutgoing();
         SP<CClientObject>                              makeObject(const std::string& protocolName, const std::string& objectName, uint32_t version, uint32_t seq);
         void                                           waitForObject(SP<IWireObject>);
 

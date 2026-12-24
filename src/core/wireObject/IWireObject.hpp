@@ -12,6 +12,7 @@
 
 namespace Hyprwire {
     class IMessage;
+    class CGenericProtocolMessage;
 
     class IWireObject : public IObject {
       public:
@@ -20,12 +21,14 @@ namespace Hyprwire {
         virtual uint32_t                    call(uint32_t id, ...);
         virtual void                        listen(uint32_t id, void* fn);
         virtual void                        called(uint32_t id, const std::span<const uint8_t>& data, std::vector<Hyprutils::OS::CFileDescriptor> fds);
+        virtual void                        sendCall(CGenericProtocolMessage&& msg);
         virtual const std::vector<SMethod>& methodsOut()                 = 0;
         virtual const std::vector<SMethod>& methodsIn()                  = 0;
         virtual void                        errd()                       = 0;
         virtual void                        sendMessage(const IMessage&) = 0;
         virtual bool                        server()                     = 0;
         virtual SP<IWireObject>             objectById(uint32_t id)      = 0; // on the same connection
+        virtual bool                        onConnection(IWireObject*)   = 0; // whether it's on the same connection
 
         std::vector<void*>                  m_listeners;
         uint32_t                            m_id = 0, m_version = 0, m_seq = 1;
@@ -42,8 +45,8 @@ namespace Hyprwire {
         // the peer broke the protocol
         void rejectCall(const std::string& reason);
 
-        // the ID to send for an object argument, if it can be sent
-        std::optional<uint32_t> sendableObjectId(IObject* object, const SObjectArgument& arg);
+        // the object to send for an object argument, if it can be sent. Might be null
+        std::optional<IWireObject*> sendableObject(IObject* object, const SObjectArgument& arg);
 
         enum eReceivedObject : uint8_t {
             RECEIVED_OBJECT_OK = 0,

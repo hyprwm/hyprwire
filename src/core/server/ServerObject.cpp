@@ -59,6 +59,10 @@ SP<IWireObject> CServerObject::objectById(uint32_t id) {
     return IT == m_client->m_objects.end() ? nullptr : IT->second;
 }
 
+bool CServerObject::onConnection(IWireObject* object) {
+    return object && objectById(object->m_id).get() == object;
+}
+
 SP<IObject> CServerObject::self() {
     return m_self.lock();
 }

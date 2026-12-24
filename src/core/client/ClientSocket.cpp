@@ -185,24 +185,42 @@ bool CClientSocket::dispatchEvents(bool block) {
         return false;
     }
 
-    std::erase_if(m_pendingOutgoing, [this](auto& msg) {
-        auto obj = objectForSeq(msg.m_dependsOnSeq);
-        if (!obj)
-            return true;
-
-        auto wObj = reinterpretPointerCast<CClientObject>(obj);
-        if (!wObj->m_id)
-            return false;
-
-        msg.resolveSeq(wObj->m_id);
-        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Handle deferred: {}", m_fd.get(), steadyMillis(), msg.parseData()));
-        sendMessage(msg);
-        return true;
-    });
+    flushPendingOutgoing();
 
     collectOrphanedObjects();
 
     return !m_error;
+}
+
+void CClientSocket::flushPendingOutgoing() {
+    // in order, so nothing overtakes what was called earlier
+    while (!m_pendingOutgoing.empty() && !m_error) {
+        auto& msg  = m_pendingOutgoing.front();
+        bool  gone = false, ready = true;
+
+        for (const auto& dependency : msg.m_dependencies) {
+            const auto OBJECT = reinterpretPointerCast<CClientObject>(objectForSeq(dependency.seq));
+            gone              = gone || !OBJECT;
+            ready             = ready && OBJECT && OBJECT->m_id;
+        }
+
+        if (!gone && !ready)
+            return;
+
+        // whatever it was for is gone, so it can't be sent anymore
+        if (gone) {
+            m_pendingOutgoing.erase(m_pendingOutgoing.begin());
+            continue;
+        }
+
+        for (const auto& dependency : msg.m_dependencies) {
+            msg.resolve(dependency, reinterpretPointerCast<CClientObject>(objectForSeq(dependency.seq))->m_id);
+        }
+
+        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Handle deferred: {}", m_fd.get(), steadyMillis(), msg.parseData()));
+        sendMessage(msg);
+        m_pendingOutgoing.erase(m_pendingOutgoing.begin());
+    }
 }
 
 bool CClientSocket::receive(bool hungUp) {

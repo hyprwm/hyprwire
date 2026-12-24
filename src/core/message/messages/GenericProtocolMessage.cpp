@@ -126,8 +126,12 @@ const std::vector<CFileDescriptor>& CGenericProtocolMessage::fds() const {
     return m_fds;
 }
 
-void CGenericProtocolMessage::resolveSeq(uint32_t id) {
-    m_object = id;
-    if (m_data.size() >= 6)
-        std::memcpy(m_data.data() + 2, &id, sizeof(uint32_t));
+void CGenericProtocolMessage::resolve(const SObjectDependency& dependency, uint32_t id) {
+    if (dependency.offset + sizeof(uint32_t) > m_data.size())
+        return;
+
+    std::memcpy(m_data.data() + dependency.offset, &id, sizeof(uint32_t));
+
+    if (dependency.offset == OBJECT_ID_OFFSET)
+        m_object = id;
 }

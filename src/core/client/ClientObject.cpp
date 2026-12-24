@@ -83,6 +83,25 @@ SP<IWireObject> CClientObject::objectById(uint32_t id) {
     return IT == m_client->m_objects.end() ? nullptr : *IT;
 }
 
+bool CClientObject::onConnection(IWireObject* object) {
+    // it might not have an id yet
+    return object && m_client && std::ranges::any_of(m_client->m_objects, [object](const auto& obj) { return obj.get() == object; });
+}
+
+void CClientObject::sendCall(CGenericProtocolMessage&& msg) {
+    if (!m_client)
+        return;
+
+    // it has to wait for objects, and later calls must not overtake it
+    if (!msg.m_dependencies.empty() || !m_client->m_pendingOutgoing.empty()) {
+        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -- call: waiting on {} object(s)", m_client->m_fd.get(), steadyMillis(), msg.m_dependencies.size()));
+        m_client->m_pendingOutgoing.emplace_back(std::move(msg));
+        return;
+    }
+
+    m_client->sendMessage(msg);
+}
+
 SP<IObject> CClientObject::self() {
     return m_self.lock();
 }
