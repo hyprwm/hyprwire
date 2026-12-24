@@ -63,6 +63,10 @@ bool CServerObject::onConnection(IWireObject* object) {
     return object && objectById(object->m_id).get() == object;
 }
 
+SP<IWireObject> CServerObject::allocateReturnedObject(const std::string& object) {
+    return m_client ? m_client->createServerObject(m_protocolName, object, m_version) : nullptr;
+}
+
 SP<IObject> CServerObject::self() {
     return m_self.lock();
 }

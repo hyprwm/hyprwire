@@ -27,6 +27,7 @@ namespace Hyprwire {
         virtual void                            setProtocolFilter(std::function<bool(std::string_view)>&& fn) override;
         virtual void                            setDisconnectHandler(std::function<void()>&& fn) override;
         virtual Hyprutils::OS::CFileDescriptor  openPeerPidFD() const override;
+        virtual SP<IObject>                     objectForId(uint32_t id) override;
 
         void                                    disconnect();
         void                                    sendMessage(const IMessage& message);
@@ -36,6 +37,8 @@ namespace Hyprwire {
         bool                                    expired() const;
         void                                    updateDeadline();
         SP<CServerObject>                       createObject(const std::string& protocol, const std::string& object, uint32_t version, uint32_t seq);
+        SP<CServerObject>                       createServerObject(const std::string& protocol, const std::string& object, uint32_t version);
+        SP<CServerObject>                       allocateObject(uint32_t version);
         void                                    destroyObject(uint32_t id, bool acknowledge);
         void                                    collectDestroyedObjects();
         void                                    onBind(SP<CServerObject> obj);

@@ -102,6 +102,18 @@ void CClientObject::sendCall(CGenericProtocolMessage&& msg) {
     m_client->sendMessage(msg);
 }
 
+SP<IWireObject> CClientObject::adoptReturnedObject(const std::string& object, uint32_t id) {
+    if (!m_client)
+        return nullptr;
+
+    // it has no seq, as we never asked for it
+    auto adopted = m_client->makeObject(m_protocolName, object, m_version, 0);
+    if (adopted)
+        adopted->m_id = id;
+
+    return adopted;
+}
+
 SP<IObject> CClientObject::self() {
     return m_self.lock();
 }

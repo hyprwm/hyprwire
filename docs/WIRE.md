@@ -39,7 +39,7 @@ The magics are defined in [include/hyprwire/core/types/MessageMagic.hpp](../incl
 | `0x11` | `INT`       | `[0x11][i32]`                            |                                                    |
 | `0x12` | `F32`       | `[0x12][f32]`                            | IEEE-754 single precision                          |
 | `0x13` | `SEQ`       | `[0x13][u32]`                            | A sequence, see [Sequences](#sequences)            |
-| `0x14` | `OBJECT_ID` | -                                        | Reserved, not implemented. Must not be sent        |
+| `0x14` | `NEW_ID`    | `[0x14][u32]`                            | An object the server creates, see [Creating objects](#creating-objects) |
 | `0x20` | `VARCHAR`   | `[0x20][len : VLQ][data : len bytes]`    | A string, not NUL-terminated                       |
 | `0x21` | `ARRAY`     | `[0x21][type : 1 byte][count : VLQ][elements ...]` | See [Arrays](#arrays)                    |
 | `0x22` | `OBJECT`    | `[0x22][u32]`                            | An object ID                                       |
@@ -258,7 +258,11 @@ requests, so a `ROUNDTRIP_DONE` for seq `n` acknowledges all requests up to and 
 ### Creating objects
 
 Some `GENERIC_PROTOCOL_MESSAGE`s might create objects. In the protocol XMLs, that's done with `<returns iface="my_object_v1">`.
-In those cases, the first argument from the "data" part of the message (everything after object + method) must be a `SEQ`
+Both the client and the server can call such methods, but they work differently.
+
+#### Created by the client
+
+The first argument from the "data" part of the message (everything after object + method) must be a `SEQ`
 (`0x13`, not `UINT`), which will be used to assign an ID to the new object with a `NEW_OBJECT` event from the server.
 After the seq, regular message arguments should be passed.
 
@@ -271,10 +275,31 @@ which has no other arguments, on object `1` with seq `2`:
 
 The new object belongs to the same protocol, and has the same version, as the object the method was called on.
 
-Only the client can call methods that create objects. Until the client receives the `NEW_OBJECT`, it does not
+Until the client receives the `NEW_OBJECT`, it does not
 know the ID of the new object, and must not send any messages to it, or pass it as an argument. The reference client
 queues such messages, and sends them once the ID is known. Messages called after a queued one are queued as well,
 so they are still sent in the order they were called in.
+
+If the call is ignored, because it references an object the server destroyed in the meantime, no `NEW_OBJECT` follows.
+
+#### Created by the server
+
+The server picks the ID of the new object itself, so there is no `NEW_OBJECT`. Instead, the first argument from the "data" part
+of the message must be a `NEW_ID` (`0x14`) with that ID, followed by the regular message arguments. The object exists from then on,
+and the server may send messages to it right away.
+
+For example, sending `new_object` (s2c method `3` of `my_manager_v1` in the [sample protocol](../tests/protocol-v1.xml))
+with the string `"hi"` on object `1`, creating object `7`:
+
+```
+0x64 0x22 0x01 0x00 0x00 0x00 0x10 0x03 0x00 0x00 0x00 0x14 0x07 0x00 0x00 0x00 0x20 0x02 0x68 0x69 0x00
+```
+
+Again, the new object belongs to the same protocol, and has the same version, as the object the method was called on.
+
+A `NEW_ID` of `0`, or the ID of an object that the client still knows about (including ones it destroyed, but which the server
+has not confirmed yet), is a protocol error. The client must also create the object if it ignores the message,
+e.g. because it was sent to an object that the client destroyed.
 
 ### Destroying objects
 

@@ -536,6 +536,10 @@ SP<IObject> CClientSocket::objectForId(uint32_t id) {
 }
 
 SP<IObject> CClientSocket::objectForSeq(uint32_t seq) {
+    // objects the server created have none
+    if (!seq)
+        return nullptr;
+
     for (const auto& o : m_objects) {
         if (o->m_seq == seq)
             return o;

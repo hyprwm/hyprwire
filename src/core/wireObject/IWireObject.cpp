@@ -162,13 +162,6 @@ uint32_t IWireObject::call(uint32_t id, ...) {
         return 0;
     }
 
-    if (!method.returnsType.empty() && server()) {
-        const auto MSG = std::format("invalid method spec {} for object {} -> server cannot call returnsType methods", id, m_id);
-        Debug::log(ERR, "core protocol error: {}", MSG);
-        error(m_id, MSG);
-        return 0;
-    }
-
     // encode the message
     std::vector<uint8_t>         data;
     std::vector<CFileDescriptor> fds;
@@ -183,9 +176,16 @@ uint32_t IWireObject::call(uint32_t id, ...) {
     data.resize(data.size() + 4);
     std::memcpy(&data[data.size() - 4], &id, sizeof(id));
 
-    size_t returnSeq = 0;
+    size_t returnSeq = 0, newIdOffset = 0;
 
-    if (!method.returnsType.empty()) {
+    // the id is only picked once the message is known to be sendable
+    if (!method.returnsType.empty() && server()) {
+        data.emplace_back(HW_MESSAGE_MAGIC_TYPE_NEW_ID);
+        data.resize(data.size() + 4);
+        newIdOffset = data.size() - 4;
+    }
+
+    if (!method.returnsType.empty() && !server()) {
         if (Env::isTrace()) {
             auto selfClient = reinterpretPointerCast<CClientObject>(m_self.lock());
             TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -- call {}: returnsType has {}", selfClient->m_client->m_fd.get(), steadyMillis(), id, method.returnsType));
@@ -350,6 +350,17 @@ uint32_t IWireObject::call(uint32_t id, ...) {
         return 0;
     }
 
+    SP<IWireObject> returned;
+    if (newIdOffset) {
+        returned = allocateReturnedObject(method.returnsType);
+        if (!returned) {
+            Debug::log(ERR, "method {} for object {}: couldn't create the {} it returns", id, m_id, method.returnsType);
+            return 0;
+        }
+
+        std::memcpy(&data[newIdOffset], &returned->m_id, sizeof(uint32_t));
+    }
+
     if (method.isDestructor)
         m_destroyed = true;
 
@@ -362,6 +373,9 @@ uint32_t IWireObject::call(uint32_t id, ...) {
 
     sendCall(std::move(msg));
 
+    if (returned)
+        return returned->m_id;
+
     if (!returnSeq)
         return 0;
 
@@ -373,6 +387,14 @@ uint32_t IWireObject::call(uint32_t id, ...) {
 
 void IWireObject::sendCall(CGenericProtocolMessage&& msg) {
     sendMessage(msg);
+}
+
+SP<IWireObject> IWireObject::allocateReturnedObject(const std::string& object) {
+    return nullptr;
+}
+
+SP<IWireObject> IWireObject::adoptReturnedObject(const std::string& object, uint32_t id) {
+    return nullptr;
 }
 
 void IWireObject::listen(uint32_t id, void* fn) {
@@ -395,10 +417,19 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
     if (m_destroyed) {
         TRACE(Debug::log(TRACE, "ignoring method {} called on destroyed object {}", id, m_id));
 
-        // both sides are done with it, there is nothing to acknowledge
-        if (METHODS.size() > id)
-            destroyIfNeeded(this, METHODS.at(id), false);
+        if (METHODS.size() <= id)
+            return;
 
+        // what it creates exists anyway, and the server will talk to it
+        if (!server() && !METHODS.at(id).returnsType.empty() && data.size() >= 5 && data[0] == HW_MESSAGE_MAGIC_TYPE_NEW_ID) {
+            uint32_t newId = 0;
+            std::memcpy(&newId, &data[1], sizeof(newId));
+            if (newId && !objectById(newId))
+                adoptReturnedObject(METHODS.at(id).returnsType, newId);
+        }
+
+        // both sides are done with it, there is nothing to acknowledge
+        destroyIfNeeded(this, METHODS.at(id), false);
         return;
     }
 
@@ -411,8 +442,9 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
 
     std::vector<uint8_t> params;
 
+    // the client picks the seq of what it asks for, the server the id of what it creates
     if (!method.returnsType.empty())
-        params.emplace_back(HW_MESSAGE_MAGIC_TYPE_SEQ);
+        params.emplace_back(server() ? HW_MESSAGE_MAGIC_TYPE_SEQ : HW_MESSAGE_MAGIC_TYPE_NEW_ID);
 
     params.append_range(method.params);
 
@@ -425,6 +457,7 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
     std::vector<SP<IWireObject>> objects;
     size_t                       objectNo = 0; // index into method.objectArgs
     bool                         dropCall = false;
+    uint32_t                     newId    = 0;
 
     const auto                   resolveObject = [&](uint32_t objectId, const SObjectArgument& arg) {
         SP<IWireObject> object;
@@ -572,9 +605,21 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
                 dataI += arrMessageLen;
                 break;
             }
-            case HW_MESSAGE_MAGIC_TYPE_OBJECT_ID: {
-                rejectCall("object type is not impld");
-                return;
+            case HW_MESSAGE_MAGIC_TYPE_NEW_ID: {
+                // only ever the first argument of an event that creates an object
+                if (i != 0 || server() || method.returnsType.empty() || data.size() - dataI < 5) {
+                    rejectCall(std::format("method {} param idx {} is not a valid new object", id, i));
+                    return;
+                }
+
+                std::memcpy(&newId, &data[dataI + 1], sizeof(newId));
+                if (!newId || objectById(newId)) {
+                    rejectCall(std::format("method {} creates object {}, which is invalid or already exists", id, newId));
+                    return;
+                }
+
+                dataI += 5;
+                break;
             }
         }
     }
@@ -589,6 +634,16 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
         TRACE(Debug::log(TRACE, "ignoring method {} on object {}: it references a destroyed object", id, m_id));
         destroyIfNeeded(this, method);
         return;
+    }
+
+    // it exists from now on, even if nobody listens
+    SP<IWireObject> returned;
+    if (newId) {
+        returned = adoptReturnedObject(method.returnsType, newId);
+        if (!returned) {
+            rejectCall(std::format("method {} creates an unknown {}", id, method.returnsType));
+            return;
+        }
     }
 
     if (m_listeners.size() <= id || m_listeners.at(id) == nullptr) {
@@ -762,9 +817,11 @@ void IWireObject::called(uint32_t id, const std::span<const uint8_t>& data, std:
                 i += arrMessageLen - 1 /* for loop does ++i*/;
                 break;
             }
-            case HW_MESSAGE_MAGIC_TYPE_OBJECT_ID: {
-                rejectCall("object type is not impld");
-                return;
+            case HW_MESSAGE_MAGIC_TYPE_NEW_ID: {
+                buf                 = malloc(sizeof(IObject*));
+                *rc<IObject**>(buf) = returned.get();
+                i += 4;
+                break;
             }
             case HW_MESSAGE_MAGIC_TYPE_FD: {
                 buf                = malloc(sizeof(int32_t));

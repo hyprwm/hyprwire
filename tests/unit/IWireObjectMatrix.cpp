@@ -91,6 +91,12 @@ namespace {
             return std::ranges::any_of(m_connection, [object](const auto& other) { return other.get() == object; });
         }
 
+        SP<IWireObject> allocateReturnedObject(const std::string& object) override {
+            return m_nextId ? adoptReturnedObject(object, m_nextId) : nullptr;
+        }
+
+        SP<IWireObject> adoptReturnedObject(const std::string& object, uint32_t id) override;
+
       public:
         bool                 m_server = false;
         bool                 m_errd   = false;
@@ -106,6 +112,9 @@ namespace {
 
         // other objects on the same connection
         std::vector<SP<IWireObject>> m_connection;
+
+        // the id of the next object the server creates, 0 if it can't
+        uint32_t m_nextId = 0;
     };
 
     class CNamedSpec final : public IProtocolObjectSpec {
@@ -144,6 +153,32 @@ namespace {
         obj->m_spec = makeShared<CNamedSpec>(name);
         owner->m_connection.emplace_back(obj);
         return obj;
+    }
+
+    SP<IWireObject> CTestWireObject::adoptReturnedObject(const std::string& object, uint32_t id) {
+        return addConnectionObject(reinterpretPointerCast<CTestWireObject>(m_self.lock()), id, object);
+    }
+
+    // an event that creates a child, with a string
+    const std::vector<SMethod> CREATING_METHODS = {
+        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_VARCHAR}, .returnsType = "child"},
+    };
+
+    struct SCreatedListenerState {
+        size_t   calls   = 0;
+        IObject* created = nullptr;
+    };
+
+    void onCreated(IObject* self, IObject* created, const char*) {
+        auto state = sc<SCreatedListenerState*>(self->getData());
+        ++state->calls;
+        state->created = created;
+    }
+
+    std::vector<uint8_t> creatingData(uint32_t id) {
+        std::vector<uint8_t> data = {HW_MESSAGE_MAGIC_TYPE_NEW_ID, 0, 0, 0, 0, HW_MESSAGE_MAGIC_TYPE_VARCHAR, 2, 'h', 'i', HW_MESSAGE_MAGIC_END};
+        std::memcpy(&data[1], &id, sizeof(id));
+        return data;
     }
 
     // a single object, then an array of nullable ones
@@ -263,22 +298,32 @@ TEST(IWireObjectMatrix, CallRejectsMethodSinceNewerThanObjectVersion) {
     EXPECT_NE(obj->m_lastErrorMsg.find("since"), std::string::npos);
 }
 
-TEST(IWireObjectMatrix, ServerSideCallRejectsReturnsTypeMethods) {
+TEST(IWireObjectMatrix, ServerSideCallFailsWithoutTheObjectItReturns) {
     auto obj          = makeObject(true);
     obj->m_id         = 5;
-    obj->m_methodsOut = {
-        SMethod{.idx = 0, .params = {}, .returnsType = "child", .since = 0},
-    };
+    obj->m_methodsOut = CREATING_METHODS;
 
-    EXPECT_EQ(obj->call(0), 0u);
-    EXPECT_NE(obj->m_lastErrorMsg.find("server cannot call returnsType methods"), std::string::npos);
+    EXPECT_EQ(obj->call(0, "hi"), 0u);
+    EXPECT_TRUE(obj->m_lastSentData.empty());
+    EXPECT_FALSE(obj->m_errd);
+}
+
+TEST(IWireObjectMatrix, ServerSideCallSendsTheObjectItReturns) {
+    auto obj          = makeObject(true);
+    obj->m_id         = 5;
+    obj->m_nextId     = 7;
+    obj->m_methodsOut = CREATING_METHODS;
+
+    EXPECT_EQ(obj->call(0, "hi"), 7u);
+    ASSERT_GT(obj->m_lastSentData.size(), 11u);
+    EXPECT_EQ(std::vector<uint8_t>(obj->m_lastSentData.begin() + 11, obj->m_lastSentData.end()), creatingData(7));
 }
 
 TEST(IWireObjectMatrix, CallFailsForUnsupportedArrayElementType) {
     auto obj          = makeObject();
     obj->m_id         = 12;
     obj->m_methodsOut = {
-        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_ARRAY, HW_MESSAGE_MAGIC_TYPE_OBJECT_ID}, .returnsType = "", .since = 0},
+        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_ARRAY, HW_MESSAGE_MAGIC_TYPE_NEW_ID}, .returnsType = "", .since = 0},
     };
 
     uint32_t dummy = 1;
@@ -438,18 +483,19 @@ TEST(IWireObjectMatrix, CalledClosesFdsUnlessAListenerTakesThem) {
     }
 }
 
-TEST(IWireObjectMatrix, CalledRejectsObjectIdMagicType) {
+TEST(IWireObjectMatrix, CalledRejectsNewIdsOutsideOfEventsThatCreateObjects) {
     auto obj         = makeObject();
     obj->m_id        = 19;
     obj->m_methodsIn = {
-        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_OBJECT_ID}, .returnsType = "", .since = 0},
+        SMethod{.idx = 0, .params = {HW_MESSAGE_MAGIC_TYPE_NEW_ID}, .returnsType = "", .since = 0},
     };
     obj->listen(0, fnToVoid(&onNoop));
 
-    const std::array<uint8_t, 1> data = {HW_MESSAGE_MAGIC_TYPE_OBJECT_ID};
+    const std::array<uint8_t, 6> data = {HW_MESSAGE_MAGIC_TYPE_NEW_ID, 7, 0, 0, 0, HW_MESSAGE_MAGIC_END};
     obj->called(0, std::span<const uint8_t>{data.data(), data.size()}, {});
 
-    EXPECT_NE(obj->m_lastErrorMsg.find("object type is not impld"), std::string::npos);
+    EXPECT_NE(obj->m_lastErrorMsg.find("not a valid new object"), std::string::npos);
+    EXPECT_TRUE(obj->m_connection.empty());
 }
 
 TEST(IWireObjectMatrix, CalledMarksDestroyedForDestructorWithoutListener) {
@@ -750,4 +796,61 @@ TEST(IWireObjectMatrix, CalledHandlesDestroyedObjectArguments) {
         ASSERT_EQ(state.calls, 1u);
         EXPECT_EQ(state.object, nullptr);
     }
+}
+
+TEST(IWireObjectMatrix, CalledCreatesTheReturnedObject) {
+    for (const bool withListener : {true, false}) {
+        SCOPED_TRACE(withListener ? "listener" : "no listener");
+        SCreatedListenerState state;
+        auto                  obj = makeObject();
+        obj->m_methodsIn          = CREATING_METHODS;
+        obj->setData(&state);
+        if (withListener)
+            obj->listen(0, fnToVoid(&onCreated));
+
+        obj->called(0, creatingData(7), {});
+
+        EXPECT_TRUE(obj->m_lastErrorMsg.empty());
+        ASSERT_EQ(obj->m_connection.size(), 1u);
+        EXPECT_EQ(obj->m_connection.front()->m_id, 7u);
+        EXPECT_EQ(obj->m_connection.front()->m_spec->objectName(), "child");
+        EXPECT_EQ(state.calls, withListener ? 1u : 0u);
+        EXPECT_EQ(state.created, withListener ? obj->m_connection.front().get() : nullptr);
+    }
+}
+
+TEST(IWireObjectMatrix, CalledRejectsInvalidNewIds) {
+    for (const auto& [name, id] : std::vector<std::pair<std::string, uint32_t>>{{"zero", 0}, {"alive", 9}, {"destroyed", 10}}) {
+        SCOPED_TRACE(name);
+        SCreatedListenerState state;
+        auto                  obj = makeObject();
+        obj->m_methodsIn          = CREATING_METHODS;
+        obj->setData(&state);
+        obj->listen(0, fnToVoid(&onCreated));
+
+        addConnectionObject(obj, 9);
+        addConnectionObject(obj, 10)->m_destroyed = true;
+
+        obj->called(0, creatingData(id), {});
+
+        EXPECT_FALSE(obj->m_lastErrorMsg.empty());
+        EXPECT_EQ(state.calls, 0u);
+        EXPECT_EQ(obj->m_connection.size(), 2u);
+    }
+}
+
+TEST(IWireObjectMatrix, DestroyedObjectsStillCreateTheReturnedObject) {
+    SCreatedListenerState state;
+    auto                  obj = makeObject();
+    obj->m_methodsIn          = CREATING_METHODS;
+    obj->m_destroyed          = true;
+    obj->setData(&state);
+    obj->listen(0, fnToVoid(&onCreated));
+
+    // the server will talk to it, so the client has to know about it
+    obj->called(0, creatingData(7), {});
+
+    EXPECT_EQ(state.calls, 0u);
+    ASSERT_EQ(obj->m_connection.size(), 1u);
+    EXPECT_EQ(obj->m_connection.front()->m_id, 7u);
 }

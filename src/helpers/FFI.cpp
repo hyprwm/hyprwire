@@ -11,6 +11,7 @@ ffi_type* Hyprwire::FFI::ffiTypeFrom(eMessageMagic magic) {
         case HW_MESSAGE_MAGIC_TYPE_F32: return &ffi_type_float;
         // objects are passed as IObject*
         case HW_MESSAGE_MAGIC_TYPE_OBJECT:
+        case HW_MESSAGE_MAGIC_TYPE_NEW_ID:
         case HW_MESSAGE_MAGIC_TYPE_VARCHAR:
         case HW_MESSAGE_MAGIC_TYPE_ARRAY: return &ffi_type_pointer;
         default: return nullptr;

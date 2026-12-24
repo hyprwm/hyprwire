@@ -123,7 +123,8 @@ destroyed it, the client's call is ignored. If the client destroyed it, the even
 
 ### `<returns>`
 
-Makes the method create a new object. Only allowed in `<c2s>` methods.
+Makes the method create a new object. In a `<c2s>`, the client asks the server for it, in an `<s2c>`, the server creates
+it for the client.
 
 | Attribute | Description                            |
 |-----------|----------------------------------------|
@@ -166,9 +167,14 @@ Names are derived from the XML names. For a protocol named `my_protocol_v1`:
 Enums are generated in the spec header, e.g. `<enum name="my_enum">` becomes `enum myProtocolV1MyEnum : uint32_t`,
 with values like `MY_PROTOCOL_V1_MY_ENUM_HELLO`.
 
-For methods with a `<returns>`:
+For `<c2s>` methods with a `<returns>`:
 - on the client, `sendMakeObject()` returns the new object, which can be wrapped in the generated class.
 - on the server, the handler receives the seq as its first argument, and should create the object with
   `IServerSocket::createObject(client, parentObject, "my_object_v1", seq)`.
+
+For `<s2c>` methods with a `<returns>`:
+- on the server, `sendNewObject()` creates and returns the new object, or null if that's not possible.
+- on the client, the handler receives the new object as its first argument. If the application doesn't keep it,
+  it's destroyed if it has a destructor without arguments, and ignored otherwise.
 
 Server objects can raise a protocol error with `error(code, message)`, where `code` is usually a value of an `<enum>`.

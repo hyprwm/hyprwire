@@ -22,6 +22,8 @@ namespace Hyprwire {
         virtual void                        listen(uint32_t id, void* fn);
         virtual void                        called(uint32_t id, const std::span<const uint8_t>& data, std::vector<Hyprutils::OS::CFileDescriptor> fds);
         virtual void                        sendCall(CGenericProtocolMessage&& msg);
+        virtual SP<IWireObject>             allocateReturnedObject(const std::string& object);           // the server picks its id
+        virtual SP<IWireObject>             adoptReturnedObject(const std::string& object, uint32_t id); // the server picked its id
         virtual const std::vector<SMethod>& methodsOut()                 = 0;
         virtual const std::vector<SMethod>& methodsIn()                  = 0;
         virtual void                        errd()                       = 0;

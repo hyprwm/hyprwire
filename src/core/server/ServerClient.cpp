@@ -179,16 +179,7 @@ SP<CServerObject> CServerClient::createObject(const std::string& protocol, const
         return nullptr;
     }
 
-    // ids wrap around eventually
-    while (m_maxId == 0 || m_objects.contains(m_maxId)) {
-        ++m_maxId;
-    }
-
-    auto obj       = makeShared<CServerObject>(m_self.lock());
-    obj->m_id      = m_maxId++;
-    obj->m_self    = obj;
-    obj->m_version = version;
-    m_objects.emplace(obj->m_id, obj);
+    auto obj = allocateObject(version);
 
     for (const auto& p : m_server->m_impls) {
         if (p->protocol()->specName() != protocol)
@@ -242,6 +233,60 @@ SP<CServerObject> CServerClient::createObject(const std::string& protocol, const
     onBind(obj);
 
     return obj;
+}
+
+SP<CServerObject> CServerClient::allocateObject(uint32_t version) {
+    // ids wrap around eventually
+    while (m_maxId == 0 || m_objects.contains(m_maxId)) {
+        ++m_maxId;
+    }
+
+    auto obj       = makeShared<CServerObject>(m_self.lock());
+    obj->m_id      = m_maxId++;
+    obj->m_self    = obj;
+    obj->m_version = version;
+    m_objects.emplace(obj->m_id, obj);
+    return obj;
+}
+
+SP<CServerObject> CServerClient::createServerObject(const std::string& protocol, const std::string& object, uint32_t version) {
+    if (m_error || !m_server)
+        return nullptr;
+
+    if (m_objects.size() >= HYPRWIRE_MAX_OBJECTS)
+        collectDestroyedObjects();
+
+    // it's not the client's fault, so it's not an error for it
+    if (m_objects.size() >= HYPRWIRE_MAX_OBJECTS) {
+        Debug::log(ERR, "[{} @ {:.3f}] Error: can't create a {}, the client has too many objects", m_fd.get(), steadyMillis(), object);
+        return nullptr;
+    }
+
+    SP<IProtocolObjectSpec> spec;
+    for (const auto& p : m_server->m_impls) {
+        if (p->protocol()->specName() != protocol)
+            continue;
+
+        for (const auto& s : p->protocol()->objects()) {
+            if (s->objectName() == object)
+                spec = s;
+        }
+    }
+
+    if (!spec) {
+        Debug::log(ERR, "[{} @ {:.3f}] Error: can't create a {}, protocol {} has no such object", m_fd.get(), steadyMillis(), object, protocol);
+        return nullptr;
+    }
+
+    auto obj            = allocateObject(version);
+    obj->m_spec         = spec;
+    obj->m_protocolName = protocol;
+    return obj;
+}
+
+SP<IObject> CServerClient::objectForId(uint32_t id) {
+    const auto IT = m_objects.find(id);
+    return IT == m_objects.end() || IT->second->m_destroyed ? nullptr : IT->second;
 }
 
 void CServerClient::destroyObject(uint32_t id, bool acknowledge) {

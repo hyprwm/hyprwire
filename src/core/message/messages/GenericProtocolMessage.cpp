@@ -38,6 +38,7 @@ CGenericProtocolMessage::CGenericProtocolMessage(const std::vector<uint8_t>& dat
                 case HW_MESSAGE_MAGIC_TYPE_F32:
                 case HW_MESSAGE_MAGIC_TYPE_INT:
                 case HW_MESSAGE_MAGIC_TYPE_OBJECT:
+                case HW_MESSAGE_MAGIC_TYPE_NEW_ID:
                 case HW_MESSAGE_MAGIC_TYPE_SEQ: i += 5; break;
                 case HW_MESSAGE_MAGIC_TYPE_VARCHAR: {
                     auto [a, b] = g_messageParser->parseVarInt(data, offset + i + 1);

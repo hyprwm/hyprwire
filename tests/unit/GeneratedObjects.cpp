@@ -147,3 +147,41 @@ TEST_F(CGeneratedObjectsTest, CallsDontOvertakeCallsWaitingForObjects) {
     ASSERT_TRUE(pumpUntil([&] { return m_messages.size() == 2; }));
     EXPECT_EQ(m_messages, (std::vector<std::string>{"first", "second"}));
 }
+
+TEST_F(CGeneratedObjectsTest, ServerCreatedObjectsWorkBothWays) {
+    SP<CCMyObjectV1Object> clientObject;
+    std::string            clientMessage;
+    m_clientManager->setNewObject([&](const SP<IObject>& object, const char* message) {
+        clientObject = makeShared<CCMyObjectV1Object>(SP<IObject>{object});
+        clientObject->setSendMessage([&](const char* message) { clientMessage = message; });
+        clientMessage = message;
+    });
+
+    CMyObjectV1Object serverObject{m_serverManager->sendNewObject("made for you")};
+    serverObject.setSendMessage([this](const char* message) { m_messages.emplace_back(message); });
+
+    ASSERT_TRUE(pumpUntil([&] { return clientObject != nullptr; }));
+    EXPECT_EQ(clientMessage, "made for you");
+
+    // it has the version of the object that made it
+    EXPECT_EQ(sc<IWireObject*>(clientObject->getObject().get())->m_version, 1u);
+
+    serverObject.sendSendMessage("from the server");
+    clientObject->sendSendMessage("from the client");
+
+    ASSERT_TRUE(pumpUntil([&] { return clientMessage == "from the server" && !m_messages.empty(); }));
+    EXPECT_EQ(m_messages, (std::vector<std::string>{"from the client"}));
+}
+
+TEST_F(CGeneratedObjectsTest, IgnoredServerCreatedObjectsAreDestroyed) {
+    CMyObjectV1Object serverObject{m_serverManager->sendNewObject("nobody wants me")};
+    const auto        WIRE = sc<IWireObject*>(serverObject.getObject().get());
+
+    // the client destroys it, as it has a destructor
+    ASSERT_TRUE(pumpUntil([&] { return WIRE->m_destroyed; }));
+
+    // and sending to it in the meantime doesn't break anything
+    serverObject.sendSendMessage("too late");
+    pumpUntil([] { return false; });
+    EXPECT_TRUE(m_client->dispatchEvents(false));
+}
