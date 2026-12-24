@@ -11,13 +11,13 @@ namespace Hyprwire {
 
         /*
             Primitive type identifiers. These are all 4 bytes, in host byte order.
-            SEQ is U32. OBJECT_ID is reserved and not implemented.
+            SEQ is U32. NEW_ID is the U32 ID of an object the server creates, and can't be an array element.
         */
-        HW_MESSAGE_MAGIC_TYPE_UINT      = 0x10,
-        HW_MESSAGE_MAGIC_TYPE_INT       = 0x11,
-        HW_MESSAGE_MAGIC_TYPE_F32       = 0x12,
-        HW_MESSAGE_MAGIC_TYPE_SEQ       = 0x13,
-        HW_MESSAGE_MAGIC_TYPE_OBJECT_ID = 0x14,
+        HW_MESSAGE_MAGIC_TYPE_UINT   = 0x10,
+        HW_MESSAGE_MAGIC_TYPE_INT    = 0x11,
+        HW_MESSAGE_MAGIC_TYPE_F32    = 0x12,
+        HW_MESSAGE_MAGIC_TYPE_SEQ    = 0x13,
+        HW_MESSAGE_MAGIC_TYPE_NEW_ID = 0x14,
 
         /*
             Variable length types.

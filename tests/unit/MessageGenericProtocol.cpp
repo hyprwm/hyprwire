@@ -167,7 +167,7 @@ TEST(MessagesGenericProtocol, ResolveSeqUpdatesObjectAndSerializedPayload) {
     raw.push_back(HW_MESSAGE_MAGIC_END);
 
     CGenericProtocolMessage msg(std::move(raw), std::vector<CFileDescriptor>{});
-    msg.resolveSeq(0xAABBCCDD);
+    msg.resolve({.seq = 1, .offset = CGenericProtocolMessage::OBJECT_ID_OFFSET}, 0xAABBCCDD);
 
     EXPECT_EQ(msg.m_object, 0xAABBCCDDu);
 

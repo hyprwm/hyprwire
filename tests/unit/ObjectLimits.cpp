@@ -118,7 +118,7 @@ TEST_F(CObjectLimitsTest, DestroyedObjectsMakeRoom) {
         auto other = bind();
         other->setOnDestroy([this, &destroyed] {
             ++destroyed;
-            m_client->destroyObject(m_client->m_objects.rbegin()->first);
+            m_client->destroyObject(m_client->m_objects.rbegin()->first, false);
         });
         other->call(0);
     }

@@ -61,6 +61,13 @@ namespace Hyprwire {
         HW_MESSAGE_TYPE_ROUNDTRIP_DONE = 14,
 
         /*
+            Sent from the server to confirm that an object the client called a destructor on
+            is gone, and its ID will not be used anymore. Wire version 2+.
+            Params: uint -> object handle ID
+        */
+        HW_MESSAGE_TYPE_OBJECT_DESTROYED = 15,
+
+        /*
             Generic protocol message. Can be either direction.
             Params: uint -> object handle ID, uint -> method ID, data...
         */
@@ -80,6 +87,7 @@ namespace Hyprwire {
             case HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE: return "GENERIC_PROTOCOL_MESSAGE";
             case HW_MESSAGE_TYPE_ROUNDTRIP_REQUEST: return "HW_MESSAGE_TYPE_ROUNDTRIP_REQUEST";
             case HW_MESSAGE_TYPE_ROUNDTRIP_DONE: return "HW_MESSAGE_TYPE_ROUNDTRIP_DONE";
+            case HW_MESSAGE_TYPE_OBJECT_DESTROYED: return "OBJECT_DESTROYED";
         }
         return "ERROR";
     }
