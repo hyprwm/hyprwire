@@ -65,6 +65,27 @@
       <returns iface="my_object_v1"/>
     </c2s>
 
+    <c2s name="send_object">
+      <description summary="Send an object">
+            Sends a test object to the server
+      </description>
+      <arg name="object" type="object" interface="my_object_v1" summary="object"/>
+    </c2s>
+
+    <c2s name="send_object_array">
+      <description summary="Send an object array">
+            Sends test objects to the server, some of which might be null
+      </description>
+      <arg name="objects" type="array object" interface="my_object_v1" allow_null="true" summary="objects"/>
+    </c2s>
+
+    <s2c name="recv_object">
+      <description summary="Receive an object">
+            Receives a test object, or nothing, from the server
+      </description>
+      <arg name="object" type="object" interface="my_object_v1" allow_null="true" summary="object"/>
+    </s2c>
+
   </object>
 
   <enum name="my_enum">

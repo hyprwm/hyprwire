@@ -24,6 +24,7 @@ namespace Hyprwire {
         virtual Hyprutils::Memory::CSharedPointer<IObject>       self();
         virtual Hyprutils::Memory::CSharedPointer<IServerSocket> serverSock();
         virtual bool                                             server();
+        virtual SP<IWireObject>                                  objectById(uint32_t id);
         virtual void                                             error(uint32_t id, const std::string_view& message);
 
         WP<CServerClient>                                        m_client;

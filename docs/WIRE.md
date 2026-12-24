@@ -229,8 +229,13 @@ The arguments must match the XML exactly. Each of these is a fatal protocol erro
 - calling a method with a `since` higher than the object's version
 - an argument of a different type than in the XML, including the element type of arrays
 - missing or extra arguments
+- an `OBJECT` argument (or array element) with the ID of an object that does not exist, is of a different
+  type than in the XML, or is `0` while the XML does not allow null
 
 Enums are sent as `UINT`s.
+
+An `OBJECT` argument might reference an object that the receiver destroyed while the message was in flight.
+The server ignores such calls, the client gets the event with a null object instead.
 
 ### Fatal errors
 

@@ -77,6 +77,15 @@ namespace {
             m_lastErrorMsg = std::string{message};
         }
 
+        SP<IWireObject> objectById(uint32_t id) override {
+            for (const auto& object : m_connection) {
+                if (object->m_id == id)
+                    return object;
+            }
+
+            return nullptr;
+        }
+
       public:
         bool                 m_server = false;
         bool                 m_errd   = false;
@@ -89,12 +98,82 @@ namespace {
 
         std::vector<SMethod> m_methodsOut;
         std::vector<SMethod> m_methodsIn;
+
+        // other objects on the same connection
+        std::vector<SP<IWireObject>> m_connection;
+    };
+
+    class CNamedSpec final : public IProtocolObjectSpec {
+      public:
+        explicit CNamedSpec(std::string name) : m_name(std::move(name)) {
+            ;
+        }
+
+        std::string objectName() override {
+            return m_name;
+        }
+
+        const std::vector<SMethod>& c2s() override {
+            return m_methods;
+        }
+
+        const std::vector<SMethod>& s2c() override {
+            return m_methods;
+        }
+
+      private:
+        std::string          m_name;
+        std::vector<SMethod> m_methods;
     };
 
     SP<CTestWireObject> makeObject(bool isServer = false) {
         auto obj    = makeShared<CTestWireObject>(isServer);
         obj->m_self = reinterpretPointerCast<IWireObject>(obj);
         return obj;
+    }
+
+    // an object of type `name` with `id` on the connection of `owner`
+    SP<CTestWireObject> addConnectionObject(const SP<CTestWireObject>& owner, uint32_t id, const std::string& name = "child") {
+        auto obj    = makeObject(owner->m_server);
+        obj->m_id   = id;
+        obj->m_spec = makeShared<CNamedSpec>(name);
+        owner->m_connection.emplace_back(obj);
+        return obj;
+    }
+
+    // a single object, then an array of nullable ones
+    const std::vector<SMethod> OBJECT_METHODS = {
+        SMethod{
+            .idx        = 0,
+            .params     = {HW_MESSAGE_MAGIC_TYPE_OBJECT, HW_MESSAGE_MAGIC_TYPE_ARRAY, HW_MESSAGE_MAGIC_TYPE_OBJECT},
+            .objectArgs = {{.interface = "child"}, {.interface = "child", .allowNull = true}},
+        },
+    };
+
+    struct SObjectListenerState {
+        size_t                calls  = 0;
+        IObject*              object = nullptr;
+        std::vector<IObject*> array;
+    };
+
+    void onObjects(IObject* self, IObject* object, IObject** array, uint32_t len) {
+        auto state = sc<SObjectListenerState*>(self->getData());
+        ++state->calls;
+        state->object = object;
+        state->array  = {array, array + len};
+    }
+
+    std::vector<uint8_t> objectsData(uint32_t object, const std::vector<uint32_t>& array) {
+        std::vector<uint8_t> data = {HW_MESSAGE_MAGIC_TYPE_OBJECT, 0, 0, 0, 0, HW_MESSAGE_MAGIC_TYPE_ARRAY, HW_MESSAGE_MAGIC_TYPE_OBJECT, sc<uint8_t>(array.size())};
+        std::memcpy(&data[1], &object, sizeof(object));
+
+        for (const auto& id : array) {
+            data.resize(data.size() + 4);
+            std::memcpy(&data[data.size() - 4], &id, sizeof(id));
+        }
+
+        data.emplace_back(HW_MESSAGE_MAGIC_END);
+        return data;
     }
 
     int  g_destructorListenerCalls = 0;
@@ -547,5 +626,123 @@ TEST(IWireObjectMatrix, CalledRejectsMalformedStringArgumentsBeforeCallbackOrDes
             EXPECT_EQ(state.calls, 0u);
             EXPECT_FALSE(obj->m_destroyed);
         }
+    }
+}
+
+TEST(IWireObjectMatrix, CallEncodesObjectArguments) {
+    auto obj          = makeObject();
+    obj->m_id         = 5;
+    obj->m_methodsOut = OBJECT_METHODS;
+
+    const auto CHILD = addConnectionObject(obj, 9);
+    const auto OTHER = addConnectionObject(obj, 10);
+
+    // objects of other protocols are fine, as long as they are the right type
+    OTHER->m_protocolName = "other_protocol";
+
+    std::array<IObject*, 2> array = {OTHER.get(), nullptr};
+    EXPECT_EQ(obj->call(0, CHILD.get(), array.data(), sc<uint32_t>(array.size())), 0u);
+    EXPECT_FALSE(obj->m_errd);
+
+    // generic message header, then the arguments
+    ASSERT_GT(obj->m_lastSentData.size(), 11u);
+    EXPECT_EQ(std::vector<uint8_t>(obj->m_lastSentData.begin() + 11, obj->m_lastSentData.end()), objectsData(9, {10, 0}));
+}
+
+TEST(IWireObjectMatrix, CallRefusesObjectArgumentsItCantSend) {
+    const auto DIFFERENT_CONNECTION = makeObject();
+    const auto STRANGER             = addConnectionObject(DIFFERENT_CONNECTION, 9);
+
+    for (const auto& problem : {"null", "destroyed", "wrong type", "different connection"}) {
+        SCOPED_TRACE(problem);
+        auto obj          = makeObject();
+        obj->m_id         = 5;
+        obj->m_methodsOut = OBJECT_METHODS;
+
+        auto     child  = addConnectionObject(obj, 9, std::string_view{problem} == "wrong type" ? "toy" : "child");
+        IObject* object = child.get();
+
+        if (std::string_view{problem} == "null")
+            object = nullptr;
+        else if (std::string_view{problem} == "destroyed")
+            child->m_destroyed = true;
+        else if (std::string_view{problem} == "different connection")
+            object = STRANGER.get();
+
+        EXPECT_EQ(obj->call(0, object, nullptr, 0u), 0u);
+        EXPECT_TRUE(obj->m_lastSentData.empty());
+        EXPECT_FALSE(obj->m_errd);
+    }
+}
+
+TEST(IWireObjectMatrix, CalledResolvesObjectArguments) {
+    SObjectListenerState state;
+    auto                 obj = makeObject();
+    obj->m_methodsIn         = OBJECT_METHODS;
+    obj->setData(&state);
+    obj->listen(0, fnToVoid(&onObjects));
+
+    const auto CHILD = addConnectionObject(obj, 9);
+    const auto OTHER = addConnectionObject(obj, 10);
+
+    obj->called(0, objectsData(9, {10, 0, 9}), {});
+
+    EXPECT_TRUE(obj->m_lastErrorMsg.empty());
+    ASSERT_EQ(state.calls, 1u);
+    EXPECT_EQ(state.object, CHILD.get());
+    EXPECT_EQ(state.array, (std::vector<IObject*>{OTHER.get(), nullptr, CHILD.get()}));
+}
+
+TEST(IWireObjectMatrix, CalledRejectsBadObjectArguments) {
+    const std::vector<std::pair<std::string, std::vector<uint8_t>>> cases = {
+        {"null", objectsData(0, {})},
+        {"unknown", objectsData(11, {})},
+        {"wrong type", objectsData(10, {})},
+        {"unknown in an array", objectsData(9, {11})},
+        {"wrong type in an array", objectsData(9, {10})},
+        {"truncated array", {HW_MESSAGE_MAGIC_TYPE_OBJECT, 9, 0, 0, 0, HW_MESSAGE_MAGIC_TYPE_ARRAY, HW_MESSAGE_MAGIC_TYPE_OBJECT, 1, 9, 0}},
+    };
+
+    for (const auto& [name, data] : cases) {
+        SCOPED_TRACE(name);
+        SObjectListenerState state;
+        auto                 obj = makeObject();
+        obj->m_methodsIn         = OBJECT_METHODS;
+        obj->setData(&state);
+        obj->listen(0, fnToVoid(&onObjects));
+
+        addConnectionObject(obj, 9);
+        addConnectionObject(obj, 10, "toy");
+
+        obj->called(0, data, {});
+
+        EXPECT_FALSE(obj->m_lastErrorMsg.empty());
+        EXPECT_EQ(state.calls, 0u);
+    }
+}
+
+TEST(IWireObjectMatrix, CalledHandlesDestroyedObjectArguments) {
+    for (const bool isServer : {true, false}) {
+        SCOPED_TRACE(isServer ? "server" : "client");
+        SObjectListenerState state;
+        auto                 obj = makeObject(isServer);
+        obj->m_methodsIn         = OBJECT_METHODS;
+        obj->setData(&state);
+        obj->listen(0, fnToVoid(&onObjects));
+
+        const auto CHILD   = addConnectionObject(obj, 9);
+        CHILD->m_destroyed = true;
+
+        obj->called(0, objectsData(9, {}), {});
+        EXPECT_TRUE(obj->m_lastErrorMsg.empty());
+
+        // the server can't make sense of it anymore, but an event still means something to the client
+        if (isServer) {
+            EXPECT_EQ(state.calls, 0u);
+            continue;
+        }
+
+        ASSERT_EQ(state.calls, 1u);
+        EXPECT_EQ(state.object, nullptr);
     }
 }

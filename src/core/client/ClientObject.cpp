@@ -7,6 +7,7 @@
 #include "../message/MessageParser.hpp"
 #include "../message/messages/GenericProtocolMessage.hpp"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstring>
 #include <ffi.h>
@@ -71,6 +72,15 @@ SP<IServerClient> CClientObject::client() {
 
 bool CClientObject::server() {
     return false;
+}
+
+SP<IWireObject> CClientObject::objectById(uint32_t id) {
+    if (!m_client || !id)
+        return nullptr;
+
+    // unconfirmed objects have no id yet
+    const auto IT = std::ranges::find_if(m_client->m_objects, [id](const auto& obj) { return obj && obj->m_id == id; });
+    return IT == m_client->m_objects.end() ? nullptr : *IT;
 }
 
 SP<IObject> CClientObject::self() {

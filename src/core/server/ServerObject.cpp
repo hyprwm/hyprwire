@@ -51,6 +51,14 @@ bool CServerObject::server() {
     return true;
 }
 
+SP<IWireObject> CServerObject::objectById(uint32_t id) {
+    if (!m_client)
+        return nullptr;
+
+    const auto IT = m_client->m_objects.find(id);
+    return IT == m_client->m_objects.end() ? nullptr : IT->second;
+}
+
 SP<IObject> CServerObject::self() {
     return m_self.lock();
 }

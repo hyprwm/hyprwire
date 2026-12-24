@@ -98,8 +98,8 @@ static Hyprwire::eMessageMagic strToMagic(const std::string_view& sv) {
         return Hyprwire::HW_MESSAGE_MAGIC_TYPE_F32;
     if (sv == "fd")
         return Hyprwire::HW_MESSAGE_MAGIC_TYPE_FD;
-    // if (sv == "object")
-    //     return Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT_ID;
+    if (sv == "object")
+        return Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT;
     if (sv.starts_with("array "))
         return Hyprwire::HW_MESSAGE_MAGIC_TYPE_ARRAY;
     return Hyprwire::HW_MESSAGE_MAGIC_END;
@@ -112,6 +112,7 @@ static std::string magicToString(Hyprwire::eMessageMagic m, Hyprwire::eMessageMa
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_INT: return "Hyprwire::HW_MESSAGE_MAGIC_TYPE_INT";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_F32: return "Hyprwire::HW_MESSAGE_MAGIC_TYPE_F32";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_FD: return "Hyprwire::HW_MESSAGE_MAGIC_TYPE_FD";
+        case Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT: return "Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_ARRAY: return "Hyprwire::HW_MESSAGE_MAGIC_TYPE_ARRAY, " + magicToString(arrType);
         default: return "";
     }
@@ -124,8 +125,17 @@ static std::string argToC(Hyprwire::eMessageMagic m) {
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_INT: return "int32_t";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_F32: return "float";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_FD: return "int";
+        case Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT: return "Hyprutils::Memory::CSharedPointer<Hyprwire::IObject>";
         default: return "";
     }
+}
+
+// the type hyprwire itself takes and gives, objects are raw there
+static std::string argToRawC(Hyprwire::eMessageMagic m) {
+    if (m == Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT)
+        return "Hyprwire::IObject*";
+
+    return argToC(m);
 }
 
 static std::string argToC(const SRequestArgument& arg) {
@@ -140,6 +150,7 @@ static std::string argToC(const SRequestArgument& arg) {
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_INT: return "int32_t";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_F32: return "float";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_FD: return "int";
+        case Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT: return "const " + argToC(arg.magic) + "&";
         case Hyprwire::HW_MESSAGE_MAGIC_TYPE_ARRAY: return "const std::vector<" + argToC(arg.arrType) + ">&";
         default: return "";
     }
@@ -160,16 +171,28 @@ static std::string argsToC(const std::vector<SRequestArgument>& args, bool noNam
     }
 
     for (const auto& m : args) {
-        if (m.arrType != Hyprwire::HW_MESSAGE_MAGIC_END && pureC) {
+        const bool IS_ARRAY  = m.arrType != Hyprwire::HW_MESSAGE_MAGIC_END;
+        const bool IS_OBJECT = m.magic == Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT || m.arrType == Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT;
+
+        if (IS_ARRAY && pureC) {
             if (noTypes)
-                cstr += std::format("{}.data(), (uint32_t){}.size(), ", m.name, m.name);
+                cstr += std::format("{}.data(), (uint32_t){}.size(), ", IS_OBJECT ? "_toRaw(" + m.name + ")" : m.name, m.name);
             else {
                 if (noNames)
-                    cstr += std::format("{}*, uint32_t, ", argToC(m.arrType));
+                    cstr += std::format("{}*, uint32_t, ", argToRawC(m.arrType));
                 else
-                    cstr += std::format("{}* {}, uint32_t {}, ", argToC(m.arrType), m.name, m.name + "_len");
+                    cstr += std::format("{}* {}, uint32_t {}, ", argToRawC(m.arrType), m.name, m.name + "_len");
             }
-        } else if (m.arrType != Hyprwire::HW_MESSAGE_MAGIC_END && unC) {
+        } else if (IS_OBJECT && pureC) {
+            if (noTypes)
+                cstr += std::format("{}.get(), ", m.name);
+            else if (noNames)
+                cstr += "Hyprwire::IObject*, ";
+            else
+                cstr += std::format("Hyprwire::IObject* {}, ", m.name);
+        } else if (IS_OBJECT && unC && noTypes) {
+            cstr += IS_ARRAY ? std::format("_toShared({}, {}_len), ", m.name, m.name) : std::format("_toShared({}), ", m.name);
+        } else if (IS_ARRAY && unC) {
             if (noTypes)
                 cstr += std::format("std::vector<{}>{{ {}, {} + {} }}, ", argToC(m.arrType), m.name, m.name, m.name + "_len");
             else {
@@ -202,6 +225,13 @@ static bool validateArg(const SRequestArgument& arg, std::string_view type, cons
 
     if (arg.magic == Hyprwire::HW_MESSAGE_MAGIC_END || BAD_ARRAY) {
         std::cerr << std::format("Error: {}.{}: arg \"{}\" has invalid type \"{}\"\n", objectName, methodName, arg.name, type);
+        return false;
+    }
+
+    // it may be an object of another protocol, so it can't be checked further
+    const bool IS_OBJECT = arg.magic == Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT || arg.arrType == Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT;
+    if (IS_OBJECT && arg.interface.empty()) {
+        std::cerr << std::format("Error: {}.{}: object arg \"{}\" has no interface\n", objectName, methodName, arg.name);
         return false;
     }
 
@@ -328,6 +358,49 @@ static bool scanProtocol(const pugi::xml_document& doc) {
     return true;
 }
 
+// converts object arguments between what hyprwire takes and gives, and what the generated API does
+static std::string generateObjectHelpers() {
+    return R"#(
+[[maybe_unused]] static SP<Hyprwire::IObject> _toShared(Hyprwire::IObject* object) {
+    return object ? object->self() : nullptr;
+}
+
+[[maybe_unused]] static std::vector<SP<Hyprwire::IObject>> _toShared(Hyprwire::IObject** objects, uint32_t len) {
+    std::vector<SP<Hyprwire::IObject>> result;
+    result.reserve(len);
+    for (uint32_t i = 0; i < len; ++i) {
+        result.emplace_back(_toShared(objects[i]));
+    }
+    return result;
+}
+
+[[maybe_unused]] static std::vector<Hyprwire::IObject*> _toRaw(const std::vector<SP<Hyprwire::IObject>>& objects) {
+    std::vector<Hyprwire::IObject*> result;
+    result.reserve(objects.size());
+    for (const auto& object : objects) {
+        result.emplace_back(object.get());
+    }
+    return result;
+}
+)#";
+}
+
+static std::string objectArgsToSpec(const SMethodSpec& method) {
+    std::string str;
+
+    for (const auto& arg : method.args) {
+        if (arg.magic != Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT && arg.arrType != Hyprwire::HW_MESSAGE_MAGIC_TYPE_OBJECT)
+            continue;
+
+        str += std::format("Hyprwire::SObjectArgument{{ .interface = \"{}\", .allowNull = {} }}, ", arg.interface, arg.allowNull ? "true" : "false");
+    }
+
+    if (!str.empty())
+        str = str.substr(0, str.size() - 2);
+
+    return str;
+}
+
 static bool generateProtocolHeader(const pugi::xml_document& doc) {
 
     HEADER_PROTOCOL += R"#(
@@ -389,8 +462,9 @@ Hyprwire::SMethod{{
 .returnsType = "{}",
 .since = {},
 .isDestructor = {},
+.objectArgs = {{ {} }},
 }},)#",
-                                           m.idx, argArrayStr, m.returns, m.since, m.destructor ? "true" : "false");
+                                           m.idx, argArrayStr, m.returns, m.since, m.destructor ? "true" : "false", objectArgsToSpec(m));
         }
 
         if (!object.c2s.empty())
@@ -422,8 +496,9 @@ Hyprwire::SMethod{{
 .params = {{ {} }},
 .since = {},
 .isDestructor = {},
+.objectArgs = {{ {} }},
 }},)#",
-                                           m.idx, argArrayStr, m.since, m.destructor ? "true" : "false");
+                                           m.idx, argArrayStr, m.since, m.destructor ? "true" : "false", objectArgsToSpec(m));
         }
 
         if (!object.s2c.empty())
@@ -621,6 +696,8 @@ using namespace Hyprutils::Memory;
     )#",
                           PROTO_DATA.nameOriginal);
 
+    SOURCE += generateObjectHelpers();
+
     for (const auto& o : OBJECT_SPECS) {
         for (const auto& m : o.s2c) {
             SOURCE += generateThunk(o, m, std::format("CC{}Object", capitalize(o.nameCamel)), false);
@@ -794,6 +871,8 @@ using namespace Hyprutils::Memory;
 #define SP CSharedPointer
     )#",
                           PROTO_DATA.nameOriginal);
+
+    SOURCE += generateObjectHelpers();
 
     for (const auto& o : OBJECT_SPECS) {
         for (const auto& m : o.c2s) {
