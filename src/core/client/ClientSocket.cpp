@@ -466,17 +466,16 @@ void CClientSocket::collectOrphanedObjects() {
         if (!obj)
             return true;
 
-        if (obj->m_id == 0)
+        if (obj->m_id == 0 || obj.strongRef() > 1)
             return false;
 
-        const bool SHOULD_REMOVE = obj.strongRef() <= 1;
+        // the server can still send events to it, so it stays around, inert
+        if (!obj->m_destroyed && !obj->autoDestructor())
+            return false;
 
-        if (SHOULD_REMOVE) {
-            TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Cleaning up orphaned object {}", m_fd.get(), steadyMillis(), obj->m_id));
-            orphaned.emplace_back(obj);
-        }
-
-        return SHOULD_REMOVE;
+        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Cleaning up orphaned object {}", m_fd.get(), steadyMillis(), obj->m_id));
+        orphaned.emplace_back(obj);
+        return true;
     });
 }
 

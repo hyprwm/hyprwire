@@ -278,6 +278,10 @@ The server must ignore those, instead of raising a protocol error.
 
 When a client disconnects, all of its objects are destroyed.
 
+An object that the application no longer uses is still alive on the wire. If it has a destructor
+without arguments, the reference client calls it. Otherwise, it keeps the object around and ignores
+whatever is sent to it, until the server destroys it.
+
 ### File descriptors
 
 Each `FD` argument is just the `0x40` magic in the message. The fds themselves are sent as `SCM_RIGHTS` ancillary data

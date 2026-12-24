@@ -199,6 +199,9 @@ TEST_F(CProtocolErrorsTest, DestroyHandlersOfOrphansCanAddObjects) {
 
     for (uint32_t id = 1; id <= 8; ++id) {
         auto object = makeObject<CClientObject>(id);
+
+        // only orphans the server knows to be gone are cleaned up
+        object->m_destroyed = true;
         object->setOnDestroy([&] {
             ++destroyed;
             for (size_t i = 0; i < 64; ++i) {
@@ -211,6 +214,22 @@ TEST_F(CProtocolErrorsTest, DestroyHandlersOfOrphansCanAddObjects) {
     client->collectOrphanedObjects();
     EXPECT_EQ(destroyed, 8u);
     EXPECT_EQ(client->m_objects.size(), 8u * 64);
+}
+
+TEST_F(CProtocolErrorsTest, OrphansWithoutADestructorKeepReceivingEvents) {
+    auto client = reinterpretPointerCast<CClientSocket>(IClientSocket::open(m_ours.take()));
+    auto object = makeObject<CClientObject>(7);
+    object->listen(0, rc<void*>(onUint));
+    object->m_client = client;
+    client->m_objects.emplace_back(std::move(object));
+    g_calls = 0;
+
+    client->collectOrphanedObjects();
+    ASSERT_EQ(client->m_objects.size(), 1u);
+
+    sendCall(7, 0, {HW_MESSAGE_MAGIC_TYPE_UINT, 1, 0, 0, 0, HW_MESSAGE_MAGIC_END});
+    EXPECT_TRUE(client->dispatchEvents(false));
+    EXPECT_EQ(g_calls, 1);
 }
 
 TEST_F(CProtocolErrorsTest, HandshakesNeedASupportedVersion) {

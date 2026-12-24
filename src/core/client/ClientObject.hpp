@@ -7,6 +7,8 @@
 #include "../../helpers/Memory.hpp"
 #include "../wireObject/IWireObject.hpp"
 
+#include <optional>
+
 namespace Hyprwire {
     class CClientSocket;
 
@@ -24,6 +26,9 @@ namespace Hyprwire {
         virtual Hyprutils::Memory::CSharedPointer<IClientSocket> clientSock();
         virtual bool                                             server();
 
-        WP<CClientSocket>                                        m_client;
+        // the destructor that can be called without any arguments, if any
+        std::optional<uint32_t> autoDestructor();
+
+        WP<CClientSocket>       m_client;
     };
 };
