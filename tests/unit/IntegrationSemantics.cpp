@@ -276,7 +276,7 @@ namespace {
 
 } // namespace
 
-TEST(IntegrationSemantics, DestructorMethodsDestroyObjectsAndRejectFurtherCalls) {
+TEST(IntegrationSemantics, DestructorMethodsDestroyObjectsAndIgnoreFurtherCalls) {
     CSemanticsHarness harness;
     ASSERT_TRUE(harness.handshake());
 
@@ -311,18 +311,11 @@ TEST(IntegrationSemantics, DestructorMethodsDestroyObjectsAndRejectFurtherCalls)
     EXPECT_EQ(harness.childDestroyRequests(), 1u);
     EXPECT_EQ(harness.childDestroyCallbacks(), 1u);
 
-    child->call(1, 55u); // stale object ID, should trigger fatal + disconnect
+    // never reaches the server
+    EXPECT_EQ(child->call(1, 55u), 0u);
+    harness.roundtrip();
 
-    bool disconnected = false;
-    for (int i = 0; i < 500; ++i) {
-        if (!harness.dispatchClient()) {
-            disconnected = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-
-    EXPECT_TRUE(disconnected);
+    EXPECT_TRUE(harness.dispatchClient());
     EXPECT_EQ(harness.childPingCount(), 1u);
 }
 

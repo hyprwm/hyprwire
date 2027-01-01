@@ -93,12 +93,13 @@ A method contains any number of `<arg>`s, and optionally one `<returns>`.
 
 An argument of a method. Arguments are sent in the order they are defined.
 
-| Attribute   | Description                                     |
-|-------------|-------------------------------------------------|
-| `name`      | The argument name                               |
-| `type`      | The argument type, see below                    |
-| `interface` | For `enum`s, the name of the `<enum>`           |
-| `summary`   | Optional. A description                         |
+| Attribute    | Description                                                              |
+|--------------|--------------------------------------------------------------------------|
+| `name`       | The argument name                                                        |
+| `type`       | The argument type, see below                                             |
+| `interface`  | For `enum`s, the name of the `<enum>`. For objects, the name of the `<object>` |
+| `allow_null` | Optional. For objects, whether no object can be passed. Defaults to `false` |
+| `summary`    | Optional. A description                                                  |
 
 | Type           | Sent as                       | C++ type                                   |
 |----------------|-------------------------------|--------------------------------------------|
@@ -108,13 +109,22 @@ An argument of a method. Arguments are sent in the order they are defined.
 | `varchar`      | `VARCHAR`                     | `const char*`                              |
 | `fd`           | `FD`                          | `int`                                      |
 | `enum`         | `UINT`                        | the generated enum type                    |
+| `object`       | `OBJECT`                      | `const SP<Hyprwire::IObject>&`             |
 | `array <type>` | `ARRAY` of `type`             | `const std::vector<T>&`                    |
 
-Array element types can be `uint`, `int`, `f32`, `varchar` or `fd`. Objects cannot be passed as arguments yet.
+Array element types can be `uint`, `int`, `f32`, `varchar`, `fd` or `object`. Nested arrays are not allowed.
+
+An `object` must be of the type named in `interface`, and alive on the same connection. It can be an object of
+another protocol, as long as the names match, so object names should be unique, e.g. by prefixing them.
+For an `array object`, `interface` and `allow_null` apply to each element.
+
+The object might also be one that the receiver has destroyed while the message was in flight. If the server
+destroyed it, the client's call is ignored. If the client destroyed it, the event arrives with a null object instead.
 
 ### `<returns>`
 
-Makes the method create a new object. Only allowed in `<c2s>` methods.
+Makes the method create a new object. In a `<c2s>`, the client asks the server for it, in an `<s2c>`, the server creates
+it for the client.
 
 | Attribute | Description                            |
 |-----------|----------------------------------------|
@@ -157,9 +167,14 @@ Names are derived from the XML names. For a protocol named `my_protocol_v1`:
 Enums are generated in the spec header, e.g. `<enum name="my_enum">` becomes `enum myProtocolV1MyEnum : uint32_t`,
 with values like `MY_PROTOCOL_V1_MY_ENUM_HELLO`.
 
-For methods with a `<returns>`:
+For `<c2s>` methods with a `<returns>`:
 - on the client, `sendMakeObject()` returns the new object, which can be wrapped in the generated class.
 - on the server, the handler receives the seq as its first argument, and should create the object with
   `IServerSocket::createObject(client, parentObject, "my_object_v1", seq)`.
+
+For `<s2c>` methods with a `<returns>`:
+- on the server, `sendNewObject()` creates and returns the new object, or null if that's not possible.
+- on the client, the handler receives the new object as its first argument. If the application doesn't keep it,
+  it's destroyed if it has a destructor without arguments, and ignored otherwise.
 
 Server objects can raise a protocol error with `error(code, message)`, where `code` is usually a value of an `<enum>`.

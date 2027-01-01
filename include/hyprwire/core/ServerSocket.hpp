@@ -57,6 +57,11 @@ namespace Hyprwire {
         */
         virtual Hyprutils::OS::CFileDescriptor openPeerPidFD() const = 0;
 
+        /*
+            The object with this ID, if it's alive. E.g. the one an event that creates objects returned.
+        */
+        virtual Hyprutils::Memory::CSharedPointer<IObject> objectForId(uint32_t id) = 0;
+
       protected:
         IServerClient() = default;
     };

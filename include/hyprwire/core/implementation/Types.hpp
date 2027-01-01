@@ -7,12 +7,20 @@
 
 namespace Hyprwire {
 
+    struct SObjectArgument {
+        std::string interface = "";
+        bool        allowNull = false;
+    };
+
     struct SMethod {
         uint32_t             idx = 0;
         std::vector<uint8_t> params;
         std::string          returnsType  = "";
         uint32_t             since        = 0;
         bool                 isDestructor = false;
+
+        // one for each OBJECT in params, including array elements, in order
+        std::vector<SObjectArgument> objectArgs;
     };
 
     class IProtocolObjectSpec {

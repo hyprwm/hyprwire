@@ -17,6 +17,7 @@ static bool validType(uint8_t type) {
         case HW_MESSAGE_TYPE_FATAL_PROTOCOL_ERROR:
         case HW_MESSAGE_TYPE_ROUNDTRIP_REQUEST:
         case HW_MESSAGE_TYPE_ROUNDTRIP_DONE:
+        case HW_MESSAGE_TYPE_OBJECT_DESTROYED:
         case HW_MESSAGE_TYPE_GENERIC_PROTOCOL_MESSAGE: return true;
         case HW_MESSAGE_TYPE_INVALID: break;
     }
@@ -81,6 +82,7 @@ eMessageParsingResult CMessageFramer::skipArgument(const std::span<const uint8_t
         case HW_MESSAGE_MAGIC_TYPE_INT:
         case HW_MESSAGE_MAGIC_TYPE_F32:
         case HW_MESSAGE_MAGIC_TYPE_SEQ:
+        case HW_MESSAGE_MAGIC_TYPE_NEW_ID:
         case HW_MESSAGE_MAGIC_TYPE_OBJECT: m_needle += 1 + sizeof(uint32_t); return MESSAGE_PARSED_OK;
         case HW_MESSAGE_MAGIC_TYPE_FD:
             m_needle += 1;

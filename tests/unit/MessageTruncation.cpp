@@ -8,6 +8,7 @@
 #include "core/message/messages/HandshakeProtocols.hpp"
 #include "core/message/messages/Hello.hpp"
 #include "core/message/messages/NewObject.hpp"
+#include "core/message/messages/ObjectDestroyed.hpp"
 #include "core/message/messages/RoundtripDone.hpp"
 #include "core/message/messages/RoundtripRequest.hpp"
 
@@ -82,6 +83,7 @@ static std::vector<SMessageCase> cases() {
         makeCase("FatalError", CFatalErrorMessage(7, 123, "boom")),
         makeCase("RoundtripRequest", CRoundtripRequestMessage(777)),
         makeCase("RoundtripDone", CRoundtripDoneMessage(888)),
+        makeCase("ObjectDestroyed", CObjectDestroyedMessage(999)),
         makeGenericCase(),
     };
 }

@@ -39,7 +39,7 @@ The magics are defined in [include/hyprwire/core/types/MessageMagic.hpp](../incl
 | `0x11` | `INT`       | `[0x11][i32]`                            |                                                    |
 | `0x12` | `F32`       | `[0x12][f32]`                            | IEEE-754 single precision                          |
 | `0x13` | `SEQ`       | `[0x13][u32]`                            | A sequence, see [Sequences](#sequences)            |
-| `0x14` | `OBJECT_ID` | -                                        | Reserved, not implemented. Must not be sent        |
+| `0x14` | `NEW_ID`    | `[0x14][u32]`                            | An object the server creates, see [Creating objects](#creating-objects) |
 | `0x20` | `VARCHAR`   | `[0x20][len : VLQ][data : len bytes]`    | A string, not NUL-terminated                       |
 | `0x21` | `ARRAY`     | `[0x21][type : 1 byte][count : VLQ][elements ...]` | See [Arrays](#arrays)                    |
 | `0x22` | `OBJECT`    | `[0x22][u32]`                            | An object ID                                       |
@@ -94,6 +94,7 @@ The message codes are defined in [src/core/message/MessageType.hpp](../src/core/
 | `0x0C` | `FATAL_PROTOCOL_ERROR`     | S → C     | `UINT` object ID, `UINT` error ID, `VARCHAR` error message |
 | `0x0D` | `ROUNDTRIP_REQUEST`        | C → S     | `UINT` seq                                                 |
 | `0x0E` | `ROUNDTRIP_DONE`           | S → C     | `UINT` seq                                                 |
+| `0x0F` | `OBJECT_DESTROYED`         | S → C     | `UINT` object ID. Wire version 2+                          |
 | `0x64` | `GENERIC_PROTOCOL_MESSAGE` | both      | `OBJECT` object ID, `UINT` method ID, `...`                |
 
 Each code has a hard-defined content. For messages with a `...` at the end, the message should be read until
@@ -126,10 +127,12 @@ Establishing a connection is initiated by the client. The client must send `SUP`
 parameter, a string of `"VAX"`. That's because I am a selfish asshole.
 
 The server must respond with `HANDSHAKE_BEGIN`, with an array of `uint`s describing versions of the wire protocol
-it supports. Currently, that's just `[1]`.
+it supports. Currently, that's `[1, 2]`.
 
-The client must send `HANDSHAKE_ACK` with the chosen version, that is `1`. If the client supports none of
-the offered versions, it must disconnect.
+The client must send `HANDSHAKE_ACK` with the chosen version, which should be the newest one it supports. If the client
+supports none of the offered versions, it must disconnect.
+
+Version 2 only adds `OBJECT_DESTROYED`, see [Destroying objects](#destroying-objects). It must not be sent on a version 1 connection.
 
 The server must reply with `HANDSHAKE_PROTOCOLS`. This contains an array of strings with the protocols
 exposed to this client. For example, if the server supports `my_protocol` at revision 2, and `my_other_protocol` at revision 1,
@@ -148,8 +151,8 @@ A full exchange, followed by a bind of `my_protocol` at version 1:
 
 ```
 C → S  SUP                  01 20 03 "VAX" 00
-S → C  HANDSHAKE_BEGIN      02 21 10 01 [01 00 00 00] 00
-C → S  HANDSHAKE_ACK        03 10 [01 00 00 00] 00
+S → C  HANDSHAKE_BEGIN      02 21 10 02 [01 00 00 00] [02 00 00 00] 00
+C → S  HANDSHAKE_ACK        03 10 [02 00 00 00] 00
 S → C  HANDSHAKE_PROTOCOLS  04 21 20 01 0D "my_protocol@1" 00
 C → S  BIND_PROTOCOL        0A 10 [01 00 00 00] 20 0B "my_protocol" 10 [01 00 00 00] 00
 S → C  NEW_OBJECT           0B 10 [01 00 00 00] 10 [01 00 00 00] 00
@@ -226,8 +229,13 @@ The arguments must match the XML exactly. Each of these is a fatal protocol erro
 - calling a method with a `since` higher than the object's version
 - an argument of a different type than in the XML, including the element type of arrays
 - missing or extra arguments
+- an `OBJECT` argument (or array element) with the ID of an object that does not exist, is of a different
+  type than in the XML, or is `0` while the XML does not allow null
 
 Enums are sent as `UINT`s.
+
+An `OBJECT` argument might reference an object that the receiver destroyed while the message was in flight.
+The server ignores such calls, the client gets the event with a null object instead.
 
 ### Fatal errors
 
@@ -250,7 +258,11 @@ requests, so a `ROUNDTRIP_DONE` for seq `n` acknowledges all requests up to and 
 ### Creating objects
 
 Some `GENERIC_PROTOCOL_MESSAGE`s might create objects. In the protocol XMLs, that's done with `<returns iface="my_object_v1">`.
-In those cases, the first argument from the "data" part of the message (everything after object + method) must be a `SEQ`
+Both the client and the server can call such methods, but they work differently.
+
+#### Created by the client
+
+The first argument from the "data" part of the message (everything after object + method) must be a `SEQ`
 (`0x13`, not `UINT`), which will be used to assign an ID to the new object with a `NEW_OBJECT` event from the server.
 After the seq, regular message arguments should be passed.
 
@@ -263,20 +275,52 @@ which has no other arguments, on object `1` with seq `2`:
 
 The new object belongs to the same protocol, and has the same version, as the object the method was called on.
 
-Only the client can call methods that create objects. Until the client receives the `NEW_OBJECT`, it does not
-know the ID of the new object, and must not send any messages to it. The reference client queues such messages,
-and sends them once the ID is known.
+Until the client receives the `NEW_OBJECT`, it does not
+know the ID of the new object, and must not send any messages to it, or pass it as an argument. The reference client
+queues such messages, and sends them once the ID is known. Messages called after a queued one are queued as well,
+so they are still sent in the order they were called in.
+
+If the call is ignored, because it references an object the server destroyed in the meantime, no `NEW_OBJECT` follows.
+
+#### Created by the server
+
+The server picks the ID of the new object itself, so there is no `NEW_OBJECT`. Instead, the first argument from the "data" part
+of the message must be a `NEW_ID` (`0x14`) with that ID, followed by the regular message arguments. The object exists from then on,
+and the server may send messages to it right away.
+
+For example, sending `new_object` (s2c method `3` of `my_manager_v1` in the [sample protocol](../tests/protocol-v1.xml))
+with the string `"hi"` on object `1`, creating object `7`:
+
+```
+0x64 0x22 0x01 0x00 0x00 0x00 0x10 0x03 0x00 0x00 0x00 0x14 0x07 0x00 0x00 0x00 0x20 0x02 0x68 0x69 0x00
+```
+
+Again, the new object belongs to the same protocol, and has the same version, as the object the method was called on.
+
+A `NEW_ID` of `0`, or the ID of an object that the client still knows about (including ones it destroyed, but which the server
+has not confirmed yet), is a protocol error. The client must also create the object if it ignores the message,
+e.g. because it was sent to an object that the client destroyed.
 
 ### Destroying objects
 
-If a method is a destructor in the XML, calling the method must destroy the object on both sides, and
-any subsequent calls to the ID must raise a protocol error, unless the ID has already been reassigned to a new
-object. There is no acknowledgement. Destructors can go in either direction.
+If a method is a destructor in the XML, calling the method must destroy the object on both sides. Destructors can
+go in either direction. Once a side has called or received a destructor, it must not send anything to that object anymore.
 
-If the server is the one to call a destructor, the client might have already sent more calls to that object.
-The server must ignore those, instead of raising a protocol error.
+The other side might have already sent more messages to that object. Those must be ignored, instead of raising
+a protocol error. That's also the case for a destructor: if both sides call one at the same time, each of them
+ignores the other one.
+
+On wire version 2+, after the server receives a destructor called by the client on an object that it has not destroyed
+itself, it sends `OBJECT_DESTROYED` with the object's ID. Only after that can the client be sure nothing more will arrive
+for that ID, and forget it. Receiving `OBJECT_DESTROYED` for an object the client did not destroy is a protocol error.
+
+On version 1, there is no such confirmation, so the client cannot tell when it's safe to forget an object it destroyed.
 
 When a client disconnects, all of its objects are destroyed.
+
+An object that the application no longer uses is still alive on the wire. If it has a destructor
+without arguments, the reference client calls it. Otherwise, it keeps the object around and ignores
+whatever is sent to it, until the server destroys it.
 
 ### File descriptors
 

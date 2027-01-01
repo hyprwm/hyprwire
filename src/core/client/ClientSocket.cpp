@@ -185,24 +185,42 @@ bool CClientSocket::dispatchEvents(bool block) {
         return false;
     }
 
-    std::erase_if(m_pendingOutgoing, [this](auto& msg) {
-        auto obj = objectForSeq(msg.m_dependsOnSeq);
-        if (!obj)
-            return true;
-
-        auto wObj = reinterpretPointerCast<CClientObject>(obj);
-        if (!wObj->m_id)
-            return false;
-
-        msg.resolveSeq(wObj->m_id);
-        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Handle deferred: {}", m_fd.get(), steadyMillis(), msg.parseData()));
-        sendMessage(msg);
-        return true;
-    });
+    flushPendingOutgoing();
 
     collectOrphanedObjects();
 
     return !m_error;
+}
+
+void CClientSocket::flushPendingOutgoing() {
+    // in order, so nothing overtakes what was called earlier
+    while (!m_pendingOutgoing.empty() && !m_error) {
+        auto& msg  = m_pendingOutgoing.front();
+        bool  gone = false, ready = true;
+
+        for (const auto& dependency : msg.m_dependencies) {
+            const auto OBJECT = reinterpretPointerCast<CClientObject>(objectForSeq(dependency.seq));
+            gone              = gone || !OBJECT;
+            ready             = ready && OBJECT && OBJECT->m_id;
+        }
+
+        if (!gone && !ready)
+            return;
+
+        // whatever it was for is gone, so it can't be sent anymore
+        if (gone) {
+            m_pendingOutgoing.erase(m_pendingOutgoing.begin());
+            continue;
+        }
+
+        for (const auto& dependency : msg.m_dependencies) {
+            msg.resolve(dependency, reinterpretPointerCast<CClientObject>(objectForSeq(dependency.seq))->m_id);
+        }
+
+        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Handle deferred: {}", m_fd.get(), steadyMillis(), msg.parseData()));
+        sendMessage(msg);
+        m_pendingOutgoing.erase(m_pendingOutgoing.begin());
+    }
 }
 
 bool CClientSocket::receive(bool hungUp) {
@@ -458,6 +476,24 @@ void CClientSocket::destroyObject(uint32_t id) {
     std::erase_if(m_objects, [id](const auto& obj) { return obj && obj->m_id == id; });
 }
 
+void CClientSocket::onObjectDestroyed(uint32_t id) {
+    const auto OBJECT = std::ranges::find_if(m_objects, [id](const auto& obj) { return obj && obj->m_id == id; });
+
+    if (!supportsDestroyAck() || OBJECT == m_objects.end() || !(*OBJECT)->m_destroyed) {
+        Debug::log(ERR, "[{} @ {:.3f}] -> Server confirmed the destruction of object {}, which we did not destroy", m_fd.get(), steadyMillis(), id);
+        disconnectOnError();
+        return;
+    }
+
+    // destroyed last, as that might run user code that modifies m_objects
+    const auto DESTROYED = *OBJECT;
+    m_objects.erase(OBJECT);
+}
+
+bool CClientSocket::supportsDestroyAck() const {
+    return m_version >= HYPRWIRE_PROTOCOL_VER_DESTROY_ACK;
+}
+
 void CClientSocket::collectOrphanedObjects() {
     // destroyed last, as that might run user code that modifies m_objects
     std::vector<SP<CClientObject>> orphaned;
@@ -466,18 +502,29 @@ void CClientSocket::collectOrphanedObjects() {
         if (!obj)
             return true;
 
-        if (obj->m_id == 0)
+        if (obj->m_id == 0 || obj.strongRef() > 1)
             return false;
 
-        const bool SHOULD_REMOVE = obj.strongRef() <= 1;
+        // the server can still send events to it, so it stays around, inert
+        if (!obj->m_destroyed && !obj->autoDestructor())
+            return false;
 
-        if (SHOULD_REMOVE) {
-            TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Cleaning up orphaned object {}", m_fd.get(), steadyMillis(), obj->m_id));
-            orphaned.emplace_back(obj);
+        // the server confirms when it's gone, until then events for it are ignored
+        if (supportsDestroyAck()) {
+            if (!obj->m_destroyed)
+                orphaned.emplace_back(obj);
+            return false;
         }
 
-        return SHOULD_REMOVE;
+        TRACE(Debug::log(TRACE, "[{} @ {:.3f}] -> Cleaning up orphaned object {}", m_fd.get(), steadyMillis(), obj->m_id));
+        orphaned.emplace_back(obj);
+        return true;
     });
+
+    for (const auto& obj : orphaned) {
+        if (const auto DESTRUCTOR = obj->autoDestructor(); DESTRUCTOR && !obj->m_destroyed)
+            obj->call(*DESTRUCTOR);
+    }
 }
 
 SP<IObject> CClientSocket::objectForId(uint32_t id) {
@@ -489,6 +536,10 @@ SP<IObject> CClientSocket::objectForId(uint32_t id) {
 }
 
 SP<IObject> CClientSocket::objectForSeq(uint32_t seq) {
+    // objects the server created have none
+    if (!seq)
+        return nullptr;
+
     for (const auto& o : m_objects) {
         if (o->m_seq == seq)
             return o;

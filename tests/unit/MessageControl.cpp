@@ -4,6 +4,7 @@
 #include "core/message/messages/FatalProtocolError.hpp"
 #include "core/message/messages/NewObject.hpp"
 #include "core/message/messages/RoundtripDone.hpp"
+#include "core/message/messages/ObjectDestroyed.hpp"
 #include "core/message/messages/RoundtripRequest.hpp"
 
 #include <hyprwire/core/types/MessageMagic.hpp>
@@ -74,4 +75,16 @@ TEST(MessagesControl, RoundtripRejectsMalformedPayload) {
 
     EXPECT_EQ(req.m_len, 0);
     EXPECT_EQ(done.m_len, 0);
+}
+
+TEST(MessagesControl, ObjectDestroyedRoundtripParsesId) {
+    CObjectDestroyedMessage out(999);
+    CObjectDestroyedMessage in(out.m_data, 0);
+
+    EXPECT_EQ(in.m_len, out.m_data.size());
+    EXPECT_EQ(in.m_id, 999u);
+
+    // there is no object 0
+    CObjectDestroyedMessage zero(CObjectDestroyedMessage(0).m_data, 0);
+    EXPECT_EQ(zero.m_len, 0u);
 }

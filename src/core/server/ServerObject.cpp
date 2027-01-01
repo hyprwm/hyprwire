@@ -51,6 +51,22 @@ bool CServerObject::server() {
     return true;
 }
 
+SP<IWireObject> CServerObject::objectById(uint32_t id) {
+    if (!m_client)
+        return nullptr;
+
+    const auto IT = m_client->m_objects.find(id);
+    return IT == m_client->m_objects.end() ? nullptr : IT->second;
+}
+
+bool CServerObject::onConnection(IWireObject* object) {
+    return object && objectById(object->m_id).get() == object;
+}
+
+SP<IWireObject> CServerObject::allocateReturnedObject(const std::string& object) {
+    return m_client ? m_client->createServerObject(m_protocolName, object, m_version) : nullptr;
+}
+
 SP<IObject> CServerObject::self() {
     return m_self.lock();
 }

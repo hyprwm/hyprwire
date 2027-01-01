@@ -12,7 +12,7 @@ using namespace Hyprwire;
 
 TEST(FFI, MapsKnownMagicTypesToExpectedFfiTypes) {
     EXPECT_EQ(FFI::ffiTypeFrom(HW_MESSAGE_MAGIC_TYPE_UINT), &ffi_type_uint32);
-    EXPECT_EQ(FFI::ffiTypeFrom(HW_MESSAGE_MAGIC_TYPE_OBJECT), &ffi_type_uint32);
+    EXPECT_EQ(FFI::ffiTypeFrom(HW_MESSAGE_MAGIC_TYPE_OBJECT), &ffi_type_pointer);
     EXPECT_EQ(FFI::ffiTypeFrom(HW_MESSAGE_MAGIC_TYPE_SEQ), &ffi_type_uint32);
 
     EXPECT_EQ(FFI::ffiTypeFrom(HW_MESSAGE_MAGIC_TYPE_INT), &ffi_type_sint32);

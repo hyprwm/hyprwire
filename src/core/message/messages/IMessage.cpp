@@ -147,6 +147,15 @@ std::string IMessage::parseData() const {
                 }
                 break;
             }
+            case HW_MESSAGE_MAGIC_TYPE_NEW_ID: {
+                uint32_t id = 0;
+                if (m_data.size() - needle >= 4) {
+                    std::memcpy(&id, &m_data.at(needle), 4);
+                    needle += 4;
+                    result += std::format("new object({})", id);
+                }
+                break;
+            }
             case HW_MESSAGE_MAGIC_TYPE_FD: {
                 result += "<fd>";
                 break;
